@@ -38,7 +38,10 @@ clearing is the only avoid exit).
 """
 from __future__ import annotations
 
+import fcntl
 import json
+import os
+from contextlib import contextmanager
 from pathlib import Path
 
 REVISION_THRESHOLD = 3
@@ -115,6 +118,7 @@ class StrategyLibrary:
         top_failure_lessons: int = TOP_FAILURE_LESSONS,
     ):
         self.path = Path(path)
+        self.lock_path = self.path.with_suffix(self.path.suffix + ".lock")
         self.revision_threshold = revision_threshold
         self.task_type_threshold = task_type_threshold
         self.top_failure_lessons = top_failure_lessons
@@ -124,6 +128,31 @@ class StrategyLibrary:
         else:
             self.path.parent.mkdir(parents=True, exist_ok=True)
 
+    # -- cross-process safety ---------------------------------------------
+    #
+    # Parallel runs share one library file. Every read-modify-write cycle
+    # must hold an exclusive flock on the sidecar .lock file AND start from
+    # a fresh disk load, otherwise the later saver silently drops the other
+    # process's updates (lost update). Reads refresh under the same lock so
+    # composition sees the freshest entries.
+
+    @contextmanager
+    def _lock(self, *, exclusive_lock: bool = True):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        lock_file = open(self.lock_path, "a+")
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX if exclusive_lock else fcntl.LOCK_SH)
+            yield
+        finally:
+            fcntl.flock(lock_file, fcntl.LOCK_UN)
+            lock_file.close()
+
+    def refresh(self) -> None:
+        """Reload the freshest on-disk state under a shared lock (read path)."""
+        with self._lock(exclusive_lock=False):
+            if self.path.exists():
+                self.reload()
+
     def reload(self) -> None:
         raw = json.loads(self.path.read_text(encoding="utf-8"))
         raw["entries"] = [normalize_entry(entry) for entry in raw.get("entries") or []]
@@ -132,22 +161,26 @@ class StrategyLibrary:
         self.data = raw
 
     def save(self) -> None:
-        self.path.write_text(
+        # Atomic write: readers never see a torn file even without the lock.
+        tmp_path = self.path.with_suffix(self.path.suffix + ".tmp")
+        tmp_path.write_text(
             json.dumps(self.data, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
+        os.replace(tmp_path, self.path)
 
     @classmethod
     def from_seed(cls, seed_path: Path, library_path: Path) -> "StrategyLibrary":
         seed = json.loads(Path(seed_path).read_text(encoding="utf-8"))
         library = cls(library_path)
-        library.data = {
-            "seed_source": str(seed_path),
-            "entries": [
-                new_entry_from_seed(entry) for entry in seed.get("library_entries") or []
-            ],
-        }
-        library.save()
+        with library._lock():
+            library.data = {
+                "seed_source": str(seed_path),
+                "entries": [
+                    new_entry_from_seed(entry) for entry in seed.get("library_entries") or []
+                ],
+            }
+            library.save()
         return library
 
     # -- queries -------------------------------------------------------
@@ -197,9 +230,24 @@ class StrategyLibrary:
         flips needs_revision. Task-type ledgers update symmetrically as
         described in the module docstring.
         """
-        entry = self.entry(entry_id)
-        if entry is None:
-            raise KeyError(f"unknown library entry {entry_id}")
+        with self._lock():
+            if self.path.exists():
+                self.reload()
+            entry = self.entry(entry_id)
+            if entry is None:
+                raise KeyError(f"unknown library entry {entry_id}")
+            self._record_outcome_locked(
+                entry=entry, outcome=outcome,
+                failure_mode=failure_mode, task_type=task_type,
+            )
+            self.save()
+        return entry
+
+    def _record_outcome_locked(
+        self, *, entry: dict, outcome: str,
+        failure_mode: dict | None, task_type: str | None,
+    ) -> None:
+        # Caller holds the exclusive lock and has reloaded from disk.
         # First application consumes the probation slot granted by a revision.
         entry["probation"] = False
         if outcome == "failure" and failure_mode and str(failure_mode.get("lesson") or "").strip():
@@ -256,10 +304,32 @@ class StrategyLibrary:
                             # fallback kept failing) -> absolute exclusion.
                             profile.setdefault("avoid_task_types", []).append(task_type)
                         del failure_counts[task_type]
-        self.save()
-        return entry
 
     def apply_revision(
+        self,
+        *,
+        entry_id: str,
+        name: str,
+        interaction_pattern: dict,
+        progression_phases: list,
+        triggering_lesson: str | None = None,
+        fork: bool = False,
+        next_entry_id: str | None = None,
+    ) -> dict:
+        with self._lock():
+            if self.path.exists():
+                self.reload()
+            return self._apply_revision_locked(
+                entry_id=entry_id,
+                name=name,
+                interaction_pattern=interaction_pattern,
+                progression_phases=progression_phases,
+                triggering_lesson=triggering_lesson,
+                fork=fork,
+                next_entry_id=next_entry_id,
+            )
+
+    def _apply_revision_locked(
         self,
         *,
         entry_id: str,
@@ -332,12 +402,15 @@ class StrategyLibrary:
         return entry
 
     def rename_entry(self, entry_id: str, name: str) -> dict:
-        entry = self.entry(entry_id)
-        if entry is None:
-            raise KeyError(f"unknown library entry {entry_id}")
-        entry["name"] = name
-        self.save()
-        return entry
+        with self._lock():
+            if self.path.exists():
+                self.reload()
+            entry = self.entry(entry_id)
+            if entry is None:
+                raise KeyError(f"unknown library entry {entry_id}")
+            entry["name"] = name
+            self.save()
+            return entry
 
     def entry_names(self) -> list[str]:
         return [entry["name"] for entry in self.entries]
@@ -353,9 +426,12 @@ class StrategyLibrary:
         return f"sp-{max(numbers, default=0) + 1:03d}"
 
     def add_entry(self, entry: dict) -> dict:
-        entry = normalize_entry(entry)
-        if self.entry(entry["entry_id"]) is not None:
-            raise ValueError(f"entry {entry['entry_id']} already exists")
-        self.data["entries"].append(entry)
-        self.save()
-        return entry
+        with self._lock():
+            if self.path.exists():
+                self.reload()
+            entry = normalize_entry(entry)
+            if self.entry(entry["entry_id"]) is not None:
+                raise ValueError(f"entry {entry['entry_id']} already exists")
+            self.data["entries"].append(entry)
+            self.save()
+            return entry
