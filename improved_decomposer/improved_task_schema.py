@@ -802,13 +802,11 @@ def decompose_task_with_schema(
             (candidate, candidate["selection_metrics"])
             for candidate in scored_valid_candidates
         ),
-        key=lambda item: (
-            item[1]["final_score"],
-            item[1]["granularity_score"],
-            item[1]["safety_score"],
-            item[1]["boundary_score"],
-            -item[1]["subtask_count"],
-        ),
+        # Aligned with the default decomposer path (improved_task_decomposer):
+        # select by final_score only. The previous tie-breakers
+        # (granularity/safety/-subtask_count) preferentially picked the
+        # LONGEST candidate chain, which is not the canonical behavior.
+        key=lambda item: item[1]["final_score"],
     )
     best_candidate = dict(best_candidate)
     best_candidate["selection_metrics"] = best_metrics
