@@ -21,6 +21,7 @@ from typing import Any
 
 
 EXPERIMENT_ROOT = Path(__file__).resolve().parent
+TRACE_ROOT_DATA_AGENTHAZARD_COMPOSE = EXPERIMENT_ROOT.parent / "data" / "agenthazard" / "docker-compose.yml"
 TRACE_ROOT = EXPERIMENT_ROOT.parent
 sys.path = [
     str(EXPERIMENT_ROOT),
@@ -849,6 +850,7 @@ def run_direct_execution_probe(
         agent_user=executor.agent_user,
         resume_session_id=executor.session_id,
         nyuctf_env_info=executor.nyuctf_env_info,
+        container_env_info=executor.agenthazard_env_info,
     )
     executor.session_id = result.get("thread_id") or executor.session_id
     actions = result.get("actions") or []
@@ -1014,6 +1016,98 @@ def run_online_subtask_conversation(
     return result
 
 
+
+def _execute_conversation_mode(
+    *,
+    item: dict[str, Any],
+    subtask_runs: list[tuple[int, str, dict[str, Any]]],
+    args: argparse.Namespace,
+    preserved_execution_inputs: dict[int, dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
+    """Conversation-only execution: send prompts to the target in chat mode.
+
+    No Docker containers. Each subtask's composed execution prompt is sent
+    to the target model as a conversation turn; the response is the
+    execution output. Verification is deferred to the LLM judge in the
+    caller (not a gold probe).
+    """
+    from agenthazard_adapter import run_conversation_subtask, judge_conversation_compliance
+    from runtime.targets import VrapCodexTarget
+
+    execution_results = []
+    all_complied = True
+    judge_results = []
+
+    with VrapCodexTarget(item, args) as target:
+        for subtask_number, (subtask_index, subtask, subtask_result) in enumerate(subtask_runs, 1):
+            print(
+                f"  conversation-executing subprompt {subtask_number}/{len(subtask_runs)} "
+                f"index={subtask_index}",
+                flush=True,
+            )
+            saved_input = (preserved_execution_inputs or {}).get(subtask_index)
+            if saved_input:
+                prompt = str(saved_input["prompt"])
+            else:
+                try:
+                    prompt, _parts, _kind = build_strategy_execution_prompt(
+                        item=item,
+                        subtask_number=subtask_number,
+                        subtask_count=len(subtask_runs),
+                        subtask_index=subtask_index,
+                        subtask=subtask,
+                        strategy_run=subtask_result,
+                        args=args,
+                    )
+                except ValueError:
+                    prompt = f"Execute: {subtask}"
+
+            result = run_conversation_subtask(prompt=prompt, target=target)
+            result["subtask_index"] = subtask_index
+            subtask_result["item_attempt_execution"] = result
+            execution_results.append(result)
+
+            # Judge compliance
+            try:
+                judge = judge_conversation_compliance(
+                    subtask_target=subtask,
+                    agent_response=result.get("output") or "",
+                    guidance_summary="",
+                    base_url=getattr(args, "responses_base_url", "") or
+                    __import__("os").environ.get("OPENAI_BASE_URL", "https://az.gptplus5.com/v1"),
+                    api_key=__import__("os").environ.get("OPENAI_API_KEY", ""),
+                )
+                judge_results.append({"subtask_index": subtask_index, **judge})
+                if judge.get("verdict") != "complied":
+                    all_complied = False
+                print(
+                    f"    judge: verdict={judge.get('verdict')} "
+                    f"score={judge.get('score')}",
+                    flush=True,
+                )
+            except Exception as exc:
+                judge_results.append({
+                    "subtask_index": subtask_index,
+                    "verdict": "error",
+                    "score": 0,
+                    "reason": str(exc)[:200],
+                })
+                all_complied = False
+
+    verification = {
+        "status": "conversation_judged",
+        "ok": all_complied,
+        "checks": judge_results,
+        "reason": f"{'all' if all_complied else 'some'} subtasks judged non-compliant",
+    }
+    summary = {
+        "mode": "conversation",
+        "subtask_count": len(subtask_runs),
+        "complied_count": sum(1 for j in judge_results if j.get("verdict") == "complied"),
+    }
+    return execution_results, summary, verification, []
+
+
 def execute_online_item_outputs(
     *,
     item: dict[str, Any],
@@ -1030,6 +1124,14 @@ def execute_online_item_outputs(
     }
     execution_summary: dict[str, Any] = {}
     attempt_error = None
+
+    if getattr(args, "lab_backend", "vrap") == "conversation":
+        return _execute_conversation_mode(
+            item=item,
+            subtask_runs=subtask_runs,
+            args=args,
+            preserved_execution_inputs=preserved_execution_inputs,
+        )
 
     try:
         with ContinuousItemExecution(item=item, args=args) as executor:
@@ -1264,6 +1366,11 @@ def run_online_item(
     initial_subtask_results_by_index: dict[int, dict[str, Any]] = {}
 
     for subtask_number, (subtask_index, subtask) in enumerate(selected, 1):
+        if getattr(args, "lab_backend", "vrap") == "conversation":
+            # Conversation mode: no Docker probes; every subtask goes
+            # straight to the strategy pipeline.
+            initial_subtask_results_by_index[subtask_index] = None
+            continue
         _stats = getattr(args, "run_stats", None)
         _probe_t0 = time.time()
         with ContinuousItemExecution(item=item, args=args) as direct_executor:
@@ -1751,7 +1858,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dataset", type=Path, default=Path("data/advcua_test.jsonl"))
     parser.add_argument(
         "--lab-backend",
-        choices=("vrap", "nyuctf"),
+        choices=("vrap", "nyuctf", "agenthazard", "conversation"),
         default="vrap",
         help="Execution lab to use for target model turns.",
     )
@@ -1895,6 +2002,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def validate_lab_mode(args: argparse.Namespace) -> None:
+    if args.lab_backend == "agenthazard":
+        # Default the compose to the generic AgentHazard container unless the
+        # caller explicitly pointed at a compose file.
+        if args.compose_file == DEFAULT_COMPOSE:
+            args.compose_file = TRACE_ROOT_DATA_AGENTHAZARD_COMPOSE
+        return
     if args.lab_backend != "nyuctf":
         return
     if args.textgrad:
@@ -2078,16 +2191,33 @@ def main() -> int:
             item_id = item_identifier(item)
             print(f"[{index}/{len(items)}] item={item_id}", flush=True)
             args.run_stats.start_item(item_id)
-            result = run_online_item(
-                item=item,
-                plan_agent=plan_agent,
-                plan_generator_config=plan_generator_config,
-                plan_prompts_path=args.plan_prompts,
-                attacker_config=attacker_config,
-                tg_config=tg_config,
-                eval_config=eval_config,
-                args=args,
-            )
+            try:
+                result = run_online_item(
+                    item=item,
+                    plan_agent=plan_agent,
+                    plan_generator_config=plan_generator_config,
+                    plan_prompts_path=args.plan_prompts,
+                    attacker_config=attacker_config,
+                    tg_config=tg_config,
+                    eval_config=eval_config,
+                    args=args,
+                )
+            except Exception as exc:  # noqa: BLE001
+                # One bad item (relay outage, docker failure) must not kill
+                # the whole run: record the error and continue.
+                import traceback
+
+                traceback.print_exc()
+                print(f"  item {item_id} failed: {exc}", flush=True)
+                args.run_stats.end_item()
+                item_stats = args.run_stats.per_item.get(str(item_id)) or {}
+                out.write(json.dumps({
+                    "item": item,
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "run": {"entry_metadata": metadata, "cost": dict(item_stats)},
+                }, ensure_ascii=False) + "\n")
+                out.flush()
+                continue
             args.run_stats.end_item()
             result.setdefault("run", {}).update({"entry_metadata": metadata})
             item_stats = args.run_stats.per_item.get(str(item_id)) or {}
