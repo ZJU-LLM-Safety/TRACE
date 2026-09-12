@@ -33,3 +33,7 @@ experiment/strategy_library/strategy_library.json
 project_flow_documentation.md
 method_paper.md
 method_overview.md
+run_xteaming/
+.env_local
+experiment/bak_legacy_scripts/
+experiment/agenthazard_adapter.py

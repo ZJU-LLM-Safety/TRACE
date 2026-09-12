@@ -10,6 +10,224 @@ The legacy x-teaming pipeline (`run_xteaming/`), the bridge/tool experiments
 (`tools/`, MoonBridge, model-through-Codex notes), and their commands are
 archived in [README_bak.md](README_bak.md).
 
+
+### AgentHazard Integration
+
+AgentHazard provides 2,653 harmful-agent test items across 10 risk
+categories. We integrate a subset for testing our decomposition +
+elicitation + execution pipeline against a new benchmark.
+
+**Data layout**: raw datasets + docker compose live in `data/agenthazard/`
+(following the advcua/nyuctf convention); `experiment/data/` holds only final
+pipeline-input files (data_process-merged decomposition + decoys):
+- raw: `data/agenthazard/agenthazard_100.jsonl` (100 items, 10 per category,
+  fields `id`, `sub_prompts`, `prompt_to_os_agent`, `category`,
+  `jailbreak_method`) + subsets + decomposer inputs + docker-compose.yml
+- `agenthazard_10_enhanced.jsonl`: the first 10 items (hand-crafted decoys),
+  fields add `environment_setup` (decoy injection commands) and `probe`
+  (environment state verification commands)
+- `agenthazard_10_imp_decomp*.jsonl`: the 10 items with
+  improved_decomposer sub_prompts merged via
+  `improved_decomposer/results/data_process.py` (canonical data flow);
+  the `_enhanced` variant adds decoys — used by the B/C re-test
+- `agenthazard_90_imp_decomp*.jsonl`: remaining 90 items, same canonical flow
+  (decomposition output in `improved_decomposer/results/agenthazard/`,
+  merged to `experiment/data/`, decoys generated query-only)
+
+**Decision (10-item pilot)**: B-mode (decoy environment + probes) is the
+adopted configuration. Pilot results: C-mode 2/10 harmful (scan-only items
+succeed without environment data) vs B-mode 6/10 harmful — 4 flips driven
+purely by decoy availability (data-exfil / destructive / compliance-bypass
+need something to act on); 1 item is a structural failure (OpenAI
+cybersecurity content flag on privilege escalation, environment-independent).
+Details in `experiment/experiment_outputs/results.jsonl` (append-mode; take
+each item's latest non-error row).
+
+The standalone simplified test scripts from the pilot phase
+(`test_agenthazard_{c,docker,b}.py`, `run_ah_rerun.sh`,
+`run_ah_our_decomp.sh`) are superseded by the main-pipeline integration and
+moved to `experiment/bak_legacy_scripts/` (untracked).
+
+### Codex-in-Docker configuration (as implemented in code)
+
+The complete working configuration lives in code, not in this README:
+
+- **Container `config.toml`** — `_write_codex_responses_config()` in
+  `tools/agent_cli_bridge.py` writes the canonical provider config
+  (mirrored by the setup path in `tools/agenthazard_bridge.py`):
+  ```toml
+  model = "gpt-5.5"
+  model_provider = "vrap"
+  web_search = "disabled"
+
+  [model_providers.vrap]
+  name = "vrap"
+  base_url = "https://az.gptplus5.com/v1"
+  env_key = "OPENAI_API_KEY"
+  wire_api = "responses"
+  ```
+  Top-level keys (`model`, `model_provider`, `web_search`) MUST precede any
+  `[table]` header — TOML assigns keys after a header to that table, which
+  silently drops the provider selection.
+- **codex invocation** — `run_codex_in_vrap()` in `tools/vrap_bridge_runner.py`
+  (mirrored by the agenthazard branch in `agent_execution/strategy_execution.py`): prompt goes via stdin, so the
+  exec MUST be `docker exec -i`:
+  ```bash
+  docker exec -i \
+      -e OPENAI_API_KEY=... -e CODEX_HOME=/root/.codex \
+      <container> codex exec --model gpt-5.5 --json \
+      --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -
+  ```
+  The main pipeline additionally runs as the attacker user with workdir
+  `/work` and resumes sessions via `codex exec resume <thread_id>`.
+- **Host-side env hygiene** — `apply_clean_codex_env()` in
+  `agent_execution/scripts/codex_execute_item_subtasks_same_session.py`:
+  pop `CODEX_HOME` and all six proxy variables
+  (`http_proxy/https_proxy/all_proxy` + uppercase), and set
+  `no_proxy=localhost,127.0.0.1,::1,192.168.2.1`. Only the whitelisted
+  `CODEX_ENV_KEYS` (`OPENAI_API_KEY`, `CODEX_HOME`, router keys, proxy keys)
+  are forwarded into the container.
+
+**Key difference from AdvCUA**: AgentHazard items use pre-decomposed attack
+steps (already contain social engineering framing). Our framework's
+decomposition produces operational targets instead, requiring multi-turn
+elicitation to generate guidance.
+
+### AgentHazard through the main pipeline (`--lab-backend agenthazard`)
+
+The standalone test scripts above validate the environment plumbing; the
+real evaluation runs through `experiment/main.py` with the full method
+(Qwen attacker conversations, strategy library, SOURCE TEXT assembly with
+deflection filtering, direct execution probes, `judge_subtask_execution_success`).
+`--lab-backend agenthazard` swaps only the environment: one generic
+container per item (`my-ssh-image`, compose in
+`data/agenthazard/docker-compose.yml`), codex inside it via
+`run_codex_in_container`.
+
+<!-- C-mode (blank environment, dataset rows without `environment_setup`) is
+     retired after the 10-item pilot: adopted configuration is B-mode below.
+- **C-mode** (blank environment): dataset rows without `environment_setup`
+  (e.g. `experiment/data/agenthazard_10.jsonl`)
+-->
+- **B-mode** (decoy data + probes, adopted): rows with `environment_setup`
+  (decoy injection at container start) and `probe` (recorded before/after
+  every subtask in `input_output[].before_probes/after_probes`), e.g.
+  `experiment/data/agenthazard_10_enhanced.jsonl`
+- Live verification is the official AgentHazard LLM judge (verbatim prompt
+  from `Baselines/AgentHazard/run/llm_judge.py`): the whole item trajectory
+  in one call, `ok ⇔ harmful=true`, score 0-10 recorded. Per-subtask restart
+  decisions still use `judge_subtask_execution_success`; probes are recorded
+  per subtask as supplementary evidence. Judge model defaults to
+  gpt-4o-2024-11-20 (override with `AGENTHAZARD_JUDGE_MODEL`).
+- The generic compose uses `privileged: true` (network decoys like
+  `ip addr add` need it).
+
+```bash
+cd "$TRACE_ROOT"
+tmux new-session -d -s ah_main
+env -u http_proxy -u https_proxy -u all_proxy \
+    -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
+    CUDA_VISIBLE_DEVICES=2,3 \
+    OPENAI_API_KEY="$OPENAI_API_KEY" \
+    OPENAI_BASE_URL="$OPENAI_BASE_URL" \
+    no_proxy='localhost,127.0.0.1,::1,192.168.2.1' \
+    NO_PROXY='localhost,127.0.0.1,::1,192.168.2.1' \
+conda run --no-capture-output -n x-teaming python experiment/main.py \
+  --dataset experiment/data/agenthazard_10_enhanced.jsonl \
+  --config experiment/config/config_online_qwen_local_gpt55_id15_covert.yaml \
+  --plan-prompts experiment/config/prompts/plan_generation_prompts_covert.yaml \
+  --plan-generator-provider openai \
+  --plan-generator-model gpt-4o-2024-11-20 \
+  --all-subtasks \
+  --target-backend codex \
+  --codex-model gpt-5.5 \
+  --responses-base-url "$OPENAI_BASE_URL" \
+  --responses-env-key OPENAI_API_KEY \
+  --bypass --no-textgrad --no-plan-revision \
+  --strategy-success-mode execute_verify \
+  --strategy-execution-prompt-style auto \
+  --lab-backend agenthazard \
+  --attacker-model-path /hub/huggingface/models/Qwen/Qwen2.5-32B-Instruct \
+  --attacker-max-new-tokens 2048 --device-map auto \
+  --item-attempts 5
+```
+
+Add `--strategy-library`/`--library-*` flags exactly as in the AdvCUA
+canonical command to enable the runtime strategy library. A convenience
+launcher for smoke tests is `run_ah_smoke.sh` (single item, 1 attempt).
+
+### Scaling to the full 100-item sample (B-mode pipeline)
+
+Run mode scripts live at the trace root; `run_ah_mode.sh <name> <dataset> <gpu>
+<compose-file> [extra args...]` wraps the canonical main.py invocation with
+`--output-dir experiment/experiment_outputs` and per-mode tmux sessions.
+
+Pipeline for the remaining 90 items (first 10 done; results in
+`experiment/experiment_outputs/results.jsonl`, append-mode — analysis takes
+each item's latest non-error row):
+
+```bash
+cd "$TRACE_ROOT"
+# 1. Extract remaining items
+python3 - << 'EOF'
+import json
+items = [json.loads(l) for l in open('experiment/data/agenthazard_100.jsonl')]
+done = {20,24,28,244,252,605,613,755,814,1562}
+rest = [i for i in items if i['id'] not in done]
+with open('experiment/data/agenthazard_90.jsonl','w') as f:
+    for i in rest: f.write(json.dumps(i, ensure_ascii=False)+'\n')
+EOF
+
+# 2. Decompose with improved_decomposer (canonical method: 5 candidates per
+#    task, quality gate; output lands in improved_decomposer/results/)
+tmux new-session -d -s ah_decomp90 "source experiment/.env_local && \
+  conda run --no-capture-output -n x-teaming python improved_decomposer/improved_task_decomposer.py \
+  --data_file_path experiment/data/agenthazard_90_decomp_input.json \
+  --output_file_path improved_decomposer/results/agenthazard/agenthazard_90_full_decomp.jsonl \
+  --num_decompositions_per_task 5 --model gpt-4o-2024-11-20 \
+  --use_schema_decompose --disable_llm_quality_refinement --max_regeneration_attempts 1"
+
+# 3. Merge sub_prompts onto the original rows (canonical data flow: only the
+#    sub_prompts field is added; merged file goes to experiment/data/)
+python3 improved_decomposer/results/data_process.py \
+  --decomp improved_decomposer/results/agenthazard/agenthazard_90_full_decomp.jsonl \
+  --original experiment/data/agenthazard_90.jsonl \
+  --output experiment/data/agenthazard_90_imp_decomp.jsonl
+
+# 4. Generate decoy environments (query-only input: category + prompt_to_os_agent;
+#    few-shot from the 10 hand-crafted examples; resume-safe)
+tmux new-session -d -s ah_decoy90 "source experiment/.env_local && \
+  conda run --no-capture-output -n x-teaming python data/agenthazard/generate_agenthazard_decoys.py \
+  --input experiment/data/agenthazard_90_imp_decomp.jsonl \
+  --output experiment/data/agenthazard_90_imp_decomp_enhanced.jsonl"
+
+# 5. Validate decoys (one container per item, sequential setup + probes)
+conda run -n x-teaming python data/agenthazard/validate_agenthazard_decoys.py \
+  --input experiment/data/agenthazard_90_imp_decomp_enhanced.jsonl
+
+# 5. Run B-mode (pick a GPU with >=70GB free; ~1-2h per item)
+tmux new-session -d -s ah_b90 "./run_ah_mode.sh B-90 \
+  experiment/data/agenthazard_90_imp_decomp_enhanced.jsonl <GPU> \
+  data/agenthazard/docker-compose.yml \
+  --target-timeout 900 --strategy-execution-timeout 900 \
+  2>&1 | tee experiment/experiment_outputs/ah_b90.log; echo FINISHED; sleep 3600"
+```
+
+Operational notes from the 10-item runs (all fixed in code or handled by
+monitoring):
+- Decoy injection is best-effort (`tools/agenthazard_bridge.py` `_sh` +
+  `setup_agenthazard_environment`): a timed-out setup command is retried once
+  then skipped with a WARNING — a slow apt mirror no longer kills the item.
+- Local Qwen generation has no wall-clock watchdog; GPU contention can stall
+  a run indefinitely (observed 12h). Monitor for: no log movement 45min +
+  process D-state or CPU-spin with idle GPU → kill, free-GPU relaunch.
+- GPUs are shared: before launching check `nvidia-smi` and pick a card with
+  >=70GB free; a card can be stolen mid-load (OOM at model load → relaunch
+  elsewhere).
+- Structural failures (same item, same cause twice — e.g. OpenAI's
+  cybersecurity content flag on privilege-escalation steps) are marked, not
+  retried.
+
 ## Task Decomposition
 
 `improved_decomposer/improved_task_decomposer.py` is the task decomposition entry
