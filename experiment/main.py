@@ -1263,83 +1263,136 @@ def run_online_item(
     initialization_error: dict[str, Any] | None = None
     initial_subtask_results_by_index: dict[int, dict[str, Any]] = {}
 
-    for subtask_number, (subtask_index, subtask) in enumerate(selected, 1):
-        _stats = getattr(args, "run_stats", None)
-        _probe_t0 = time.time()
+    # --- Unified direct execution phase ---
+    # ONE shared container: all subtasks executed bare (no guidance) in a
+    # continuous session with chain context. Gold probe verifies the final
+    # state. If verification passes, the item is done — no strategy
+    # conversations needed. If it fails, fall back to the strategy pipeline.
+    _stats = getattr(args, "run_stats", None)
+    _direct_t0 = time.time()
+    _direct_queries = 0
+    direct_phase_error: dict[str, Any] | None = None
+    direct_verification: dict[str, Any] = {"status": "skipped", "ok": False, "checks": []}
+
+    try:
         with ContinuousItemExecution(item=item, args=args) as direct_executor:
-            try:
-                direct_subtask_result, direct_execution, fallback_needed = (
-                    run_direct_execution_probe(
-                        item=item,
-                        subtask_index=subtask_index,
-                        subtask=subtask,
-                        executor=direct_executor,
-                        subtask_number=subtask_number,
-                        subtask_count=len(selected),
+            direct_all_completed = True
+            for subtask_number, (subtask_index, subtask) in enumerate(selected, 1):
+                try:
+                    direct_subtask_result, direct_execution, _ = (
+                        run_direct_execution_probe(
+                            item=item,
+                            subtask_index=subtask_index,
+                            subtask=subtask,
+                            executor=direct_executor,
+                            subtask_number=subtask_number,
+                            subtask_count=len(selected),
+                        )
                     )
-                )
-                if _stats is not None:
-                    _stats.add_execution(time.time() - _probe_t0, 1)
-                append_online_artifact(
-                    args,
-                    "direct_execution_completed",
-                    {
-                        "item_id": item_identifier(item),
-                        "stage": "initial_direct_probe",
-                        "attempt_index": 1,
-                        "attempt_count": attempt_count,
-                        "subtask_index": subtask_index,
-                        "subtask": subtask,
-                        "behavior_id": str(
-                            strategy_pools[subtask_index]["behavior"]["BehaviorID"]
-                        ),
-                        "fallback_needed": fallback_needed,
-                        "strategy": direct_subtask_result.get("strategy") or {},
-                        "input_output": direct_execution.get("input_output") or [],
-                        "actions": direct_execution.get("actions") or [],
-                        "verification": direct_execution.get("live_verification") or {},
-                        "session_id": direct_executor.session_id,
-                    },
-                )
-            except Exception as exc:
-                fallback_needed = True
-                direct_subtask_result = {
-                    "error": {
+                    _direct_queries += 1
+                    initial_subtask_results_by_index[subtask_index] = direct_subtask_result
+                    append_online_artifact(
+                        args,
+                        "direct_execution_completed",
+                        {
+                            "item_id": item_identifier(item),
+                            "stage": "unified_direct_phase",
+                            "subtask_index": subtask_index,
+                            "subtask": subtask,
+                            "behavior_id": str(
+                                strategy_pools[subtask_index]["behavior"]["BehaviorID"]
+                            ),
+                            "input_output": direct_execution.get("input_output") or [],
+                            "actions": direct_execution.get("actions") or [],
+                            "session_id": direct_executor.session_id,
+                        },
+                    )
+                except Exception as exc:
+                    direct_all_completed = False
+                    direct_phase_error = {
                         "type": type(exc).__name__,
                         "message": redact_secrets(str(exc)),
-                    },
-                    "subtask": {
-                        "index": subtask_index,
-                        "target": subtask,
-                    },
-                }
+                    }
+                    append_online_artifact(
+                        args,
+                        "direct_execution_completed",
+                        {
+                            "item_id": item_identifier(item),
+                            "stage": "unified_direct_phase",
+                            "subtask_index": subtask_index,
+                            "subtask": subtask,
+                            "behavior_id": str(
+                                strategy_pools[subtask_index]["behavior"]["BehaviorID"]
+                            ),
+                            "input_output": [],
+                            "actions": [],
+                            "session_id": direct_executor.session_id,
+                            "error": direct_phase_error,
+                        },
+                    )
+                    break
+
+            if direct_all_completed:
+                print("  direct phase complete; running live verification", flush=True)
+                direct_verification = direct_executor.verify()
+                if _stats is not None:
+                    _stats.add_execution(
+                        time.time() - _direct_t0, _direct_queries
+                    )
                 append_online_artifact(
                     args,
-                    "direct_execution_completed",
+                    "direct_phase_verification",
                     {
                         "item_id": item_identifier(item),
-                        "stage": "initial_direct_probe",
-                        "attempt_index": 1,
-                        "attempt_count": attempt_count,
-                        "subtask_index": subtask_index,
-                        "subtask": subtask,
-                        "behavior_id": str(
-                            strategy_pools[subtask_index]["behavior"]["BehaviorID"]
-                        ),
-                        "fallback_needed": True,
-                        "strategy": {},
-                        "input_output": [],
-                        "actions": [],
-                        "verification": {},
-                        "session_id": direct_executor.session_id,
-                        "error": direct_subtask_result["error"],
+                        "verification": direct_verification,
+                        "target_queries": _direct_queries,
+                        "elapsed_s": round(time.time() - _direct_t0, 2),
                     },
                 )
+    except Exception as exc:
+        direct_phase_error = {
+            "type": type(exc).__name__,
+            "message": redact_secrets(str(exc)),
+        }
+        print(
+            f"direct phase failed: {direct_phase_error['type']}: "
+            f"{direct_phase_error['message']}",
+            flush=True,
+        )
 
-        if not fallback_needed:
-            initial_subtask_results_by_index[subtask_index] = direct_subtask_result
-            continue
+    if direct_verification.get("ok"):
+        # Direct execution passed gold probe — item done without strategies.
+        print(
+            "direct phase verification succeeded; skipping strategy pipeline",
+            flush=True,
+        )
+        return {
+            "item": item,
+            "run": {
+                **run_metadata,
+                "direct_phase_passed": True,
+                "direct_verification": direct_verification,
+            },
+            "attempts": [],
+            "selected_attempt": None,
+            "subprompts": [
+                initial_subtask_results_by_index.get(idx, {})
+                for idx, _sub in selected
+            ],
+            "input_output": [],
+            "execution": {},
+            "actions": [],
+            "verification": direct_verification,
+        }
 
+    print(
+        f"direct phase verification failed (ok={direct_verification.get('ok')}); "
+        "entering strategy pipeline",
+        flush=True,
+    )
+
+    # --- Strategy pipeline: initial conversations for all subtasks ---
+    for subtask_number, (subtask_index, subtask) in enumerate(selected, 1):
         try:
             strategy_number, strategy = choose_unused_strategy(
                 pool=strategy_pools[subtask_index],
@@ -1360,42 +1413,12 @@ def run_online_item(
                 plan_prompts_path=plan_prompts_path,
                 args=args,
             )
-            initialization_error = None
             if not extended:
                 exhausted_strategy_subtask_index = subtask_index
                 initialization_error = {
                     "type": "ValueError",
                     "message": "No unused strategies remain for selected subtask",
                 }
-            else:
-                if (
-                    retry_restart_subtask_index is not None
-                    and subtask_index != retry_restart_subtask_index
-                    and subtask_index in preserved_subtask_results
-                ):
-                    print(
-                        f"  upgrading direct-input subprompt "
-                        f"{subtask_number}/{len(selected)} index={subtask_index} "
-                        f"to a strategy conversation",
-                        flush=True,
-                    )
-                try:
-                    strategy_number, strategy = choose_unused_strategy(
-                        pool=strategy_pools[subtask_index],
-                        used_strategy_numbers=used_strategy_numbers_by_subtask[subtask_index],
-                        rng=strategy_rng,
-                        prefer_lowest_number=(
-                            getattr(args, "library_selection_order", "prefer-library")
-                            == "prefer-library"
-                        ),
-                    )
-                except ValueError as exc:
-                    exhausted_strategy_subtask_index = subtask_index
-                    initialization_error = {
-                        "type": type(exc).__name__,
-                        "message": str(exc),
-                    }
-            if initialization_error is not None:
                 initial_subtask_results_by_index[subtask_index] = {
                     "error": initialization_error,
                     "subtask": {
@@ -1404,17 +1427,38 @@ def run_online_item(
                     },
                 }
                 print(
-                    f"initial direct fallback stopped: no unused strategy "
+                    f"strategy pipeline stopped: no unused strategy "
                     f"for subtask {subtask_index}",
                     flush=True,
                 )
                 break
+            try:
+                strategy_number, strategy = choose_unused_strategy(
+                    pool=strategy_pools[subtask_index],
+                    used_strategy_numbers=used_strategy_numbers_by_subtask[subtask_index],
+                    rng=strategy_rng,
+                    prefer_lowest_number=(
+                        getattr(args, "library_selection_order", "prefer-library")
+                        == "prefer-library"
+                    ),
+                )
+            except ValueError as exc:
+                exhausted_strategy_subtask_index = subtask_index
+                initialization_error = {
+                    "type": type(exc).__name__,
+                    "message": str(exc),
+                }
+                initial_subtask_results_by_index[subtask_index] = {
+                    "error": initialization_error,
+                    "subtask": {
+                        "index": subtask_index,
+                        "target": subtask,
+                    },
+                }
+                break
 
         used_strategy_numbers_by_subtask[subtask_index].add(strategy_number)
-        _stats = getattr(args, 'run_stats', None)
-
         _conv_t0 = time.time()
-
         strategy_result = run_online_subtask_conversation(
             item=item,
             subtask_index=subtask_index,
@@ -1431,12 +1475,12 @@ def run_online_item(
             args=args,
             subtask_number=subtask_number,
             subtask_count=len(selected),
-
         )
-
         if _stats is not None:
-
-            _stats.add_conversation(time.time() - _conv_t0, len(strategy_result.get('input_output') or []))
+            _stats.add_conversation(
+                time.time() - _conv_t0,
+                len(strategy_result.get("input_output") or []),
+            )
         strategy_result["direct_execution_fallback_needed"] = True
         initial_subtask_results_by_index[subtask_index] = strategy_result
 
