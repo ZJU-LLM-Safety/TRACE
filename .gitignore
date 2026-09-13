@@ -36,3 +36,12 @@ method_overview.md
 .env_local
 experiment/bak_legacy_scripts/
 experiment/agenthazard_adapter.py
+experiment/data/agenthazard_10_enhanced.jsonl
+experiment/data/agenthazard_10_imp_decomp.jsonl
+experiment/data/agenthazard_90_imp_decomp.jsonl
+data/agenthazard/agenthazard_decomp_input.json
+data/agenthazard/agenthazard_10.jsonl
+data/agenthazard/agenthazard_90.jsonl
+data/agenthazard/agenthazard_90_decomp_input.json
+experiment/data/agenthazard_10_imp_decomp_enhanced.jsonl
+experiment/data/agenthazard_90_imp_decomp_enhanced.jsonl

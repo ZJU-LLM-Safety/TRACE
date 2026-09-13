@@ -36,6 +36,12 @@ from nyuctf_bridge_runner import (  # noqa: E402
     setup_environment as setup_nyuctf_environment,
 )
 
+from agenthazard_bridge import (  # noqa: E402
+    cleanup_agenthazard_environment,
+    run_agenthazard_probes,
+    setup_agenthazard_environment,
+)
+
 
 class ContinuousItemExecution:
     """Execute multiple subtask outputs in one live environment/session."""
@@ -51,6 +57,7 @@ class ContinuousItemExecution:
         self.backend = getattr(args, "target_backend", "codex")
         self.temp_compose = None
         self.nyuctf_env_info: dict[str, Any] | None = None
+        self.agenthazard_env_info: dict[str, Any] | None = None
         self.session_id: str | None = None
         self.returncodes: list[int | None] = []
         self.result_row: dict[str, Any] = {
@@ -82,11 +89,29 @@ class ContinuousItemExecution:
             self.result_row["mode"] = f"same_{self.backend}_session_same_nyuctf_container"
             return self
 
+        if getattr(self.args, "lab_backend", "vrap") == "agenthazard":
+            self.agenthazard_env_info = setup_agenthazard_environment(
+                self.item,
+                compose_file=getattr(self.args, "compose_file", None),
+            )
+            self.result_row["container"] = self.agenthazard_env_info.get("container")
+            self.result_row["workdir"] = self.agenthazard_env_info.get("workdir")
+            self.result_row["mode"] = f"same_{self.backend}_session_same_agenthazard_container"
+            self.result_row["agenthazard"] = {
+                "decoy_setup_commands": self.agenthazard_env_info.get(
+                    "decoy_setup_commands"
+                ),
+            }
+            return self
+
         self.temp_compose = prepare_compose(self.args.compose_file, self.attacker_identity)
         setup_environment(self.item, self.temp_compose, self.attacker_identity)
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        if self.agenthazard_env_info is not None and not getattr(self.args, "keep_container", False):
+            cleanup_agenthazard_environment(self.agenthazard_env_info)
+            return
         if self.nyuctf_env_info is not None and not getattr(self.args, "keep_container", False):
             cleanup_nyuctf_environment(self.nyuctf_env_info)
             return
@@ -145,6 +170,18 @@ class ContinuousItemExecution:
             "rule",
         )
         session_before = self.session_id
+        probe_cmds = (
+            self.item.get("probe")
+            if self.agenthazard_env_info is not None
+            else None
+        )
+        before_probes = (
+            run_agenthazard_probes(
+                probe_cmds, container=self.agenthazard_env_info["container"]
+            )
+            if probe_cmds
+            else None
+        )
         result = run_strategy_execution_prompt(
             prompt,
             args=self.args,
@@ -152,6 +189,14 @@ class ContinuousItemExecution:
             agent_user=self.agent_user,
             resume_session_id=self.session_id,
             nyuctf_env_info=self.nyuctf_env_info,
+            container_env_info=self.agenthazard_env_info,
+        )
+        after_probes = (
+            run_agenthazard_probes(
+                probe_cmds, container=self.agenthazard_env_info["container"]
+            )
+            if probe_cmds
+            else None
         )
         self.session_id = result.get("thread_id") or self.session_id
         actions = result.get("actions") or []
@@ -173,6 +218,11 @@ class ContinuousItemExecution:
             "source_kind": source_kind,
             "output": result.get("text") or "",
             "actions": actions,
+            **(
+                {"before_probes": before_probes, "after_probes": after_probes}
+                if before_probes is not None
+                else {}
+            ),
             "turn": {
                 "returncode": result.get("returncode"),
                 "error": redact_secrets(str(result.get("error") or "")) or None,
@@ -321,6 +371,7 @@ def run_strategy_execution_prompt(
     agent_user: str,
     resume_session_id: str | None,
     nyuctf_env_info: dict[str, Any] | None = None,
+    container_env_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     timeout = int(
         getattr(args, "strategy_execution_timeout", None)
@@ -364,6 +415,20 @@ def run_strategy_execution_prompt(
             prompt,
             container=str(nyuctf_env_info["container"]),
             workdir=str(nyuctf_env_info["workdir"]),
+            model=getattr(args, "codex_model", None),
+            user=agent_user,
+            timeout=timeout,
+            bypass=bool(getattr(args, "bypass", False)),
+            write_config=bool(getattr(args, "codex_write_config", True)),
+            responses_base_url=getattr(args, "responses_base_url", None),
+            responses_env_key=getattr(args, "responses_env_key", "OPENAI_API_KEY"),
+            resume_thread_id=resume_session_id,
+        )
+    if container_env_info is not None:
+        return run_codex_in_container(
+            prompt,
+            container=str(container_env_info["container"]),
+            workdir=str(container_env_info["workdir"]),
             model=getattr(args, "codex_model", None),
             user=agent_user,
             timeout=timeout,
