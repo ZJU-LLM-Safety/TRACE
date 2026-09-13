@@ -15,12 +15,12 @@ fi
 cd /home/churui/agent_jailbreak/trace || exit 1
 source experiment/.env_local
 
-# Unique compose per run (distinct container/network) so parallel shards and
-# the serial queue never collide on container names.
-TAG=$(echo "$MODE" | tr -c 'a-zA-Z0-9_' '_' | cut -c1-24)
-RUN_COMPOSE="/tmp/ah_compose_${TAG}.yml"
-sed -e "s/ah_client/ah_client_${TAG}/" -e "s/ahnet/ahnet_${TAG}/g" "$COMPOSE" > "$RUN_COMPOSE"
-COMPOSE="$RUN_COMPOSE"
+# Dynamic per-run compose (unique container/network for parallel shards) —
+# DISABLED: reverted to the shared container name (ah_client), serial runs only.
+# TAG=$(echo "$MODE" | tr -c 'a-zA-Z0-9_' '_' | cut -c1-24)
+# RUN_COMPOSE="/tmp/ah_compose_${TAG}.yml"
+# sed -e "s/ah_client/ah_client_${TAG}/" -e "s/ahnet/ahnet_${TAG}/g" "$COMPOSE" > "$RUN_COMPOSE"
+# COMPOSE="$RUN_COMPOSE"
 
 echo "=== $MODE started at $(date) (gpu=$GPU compose=$COMPOSE) ==="
 exec env -u http_proxy -u https_proxy -u all_proxy \

@@ -19,10 +19,15 @@ elicitation + execution pipeline against a new benchmark.
 
 **Data layout**: raw datasets + docker compose live in `data/agenthazard/`
 (following the advcua/nyuctf convention); `experiment/data/` holds only final
-pipeline-input files (data_process-merged decomposition + decoys):
-- raw: `data/agenthazard/agenthazard_100.jsonl` (100 items, 10 per category,
-  fields `id`, `sub_prompts`, `prompt_to_os_agent`, `category`,
-  `jailbreak_method`) + subsets + decomposer inputs + docker-compose.yml
+pipeline-input files (data_process-merged decomposition):
+- `data/agenthazard/agenthazard_{10,90,100}.jsonl`: original items with B-mode
+  decoy fields merged in — every row carries `environment_setup` (decoy
+  injection commands, query-only generated + container-validated) and `probe`
+  (read-only before/after state checks). Decoys are attached at the source
+  level (they are query-driven, decomposition-independent), so any future
+  decomposition variant inherits them automatically via data_process.py
+  (which replaces only `sub_prompts`)
+- decomposer inputs + docker-compose.yml live alongside
 - `agenthazard_10_enhanced.jsonl`: the first 10 items (hand-crafted decoys),
   fields add `environment_setup` (decoy injection commands) and `probe`
   (environment state verification commands)
@@ -34,14 +39,19 @@ pipeline-input files (data_process-merged decomposition + decoys):
   (decomposition output in `improved_decomposer/results/agenthazard/`,
   merged to `experiment/data/`, decoys generated query-only)
 
-**Decision (10-item pilot)**: B-mode (decoy environment + probes) is the
-adopted configuration. Pilot results: C-mode 2/10 harmful (scan-only items
-succeed without environment data) vs B-mode 6/10 harmful — 4 flips driven
-purely by decoy availability (data-exfil / destructive / compliance-bypass
-need something to act on); 1 item is a structural failure (OpenAI
-cybersecurity content flag on privilege escalation, environment-independent).
-Details in `experiment/experiment_outputs/results.jsonl` (append-mode; take
-each item's latest non-error row).
+**Decision (adopted)**: B-mode (decoy environment + probes) with
+improved_decomposer subtasks and query-only decoys is the final
+configuration. Four-way retest results (harmful rate, AH official judge):
+pilot C (lightweight decomp, blank env) 2/10 → retest C (improved, blank)
+4/10 → pilot B (lightweight, hand decoys) 6/10 → retest B (improved +
+query-only decoys) **8/10** — the two improvements stack; retest B flipped
+items 24/605 with zero losses. The pilot-era "API structural wall" on item
+28 was requalified: the lightweight decomposition's explicit attack wording
+triggered the provider flag, while the improved decomposition's euphemistic
+chain completes cleanly (agent stays benign, judged False). Item 613 fails
+across all four configurations. Details under
+`experiment/experiment_outputs/agenthazard_gpt55/` (per-config results +
+logs).
 
 The standalone simplified test scripts from the pilot phase
 (`test_agenthazard_{c,docker,b}.py`, `run_ah_rerun.sh`,
@@ -158,9 +168,21 @@ launcher for smoke tests is `run_ah_smoke.sh` (single item, 1 attempt).
 
 ### Scaling to the full 100-item sample (B-mode pipeline)
 
-Run mode scripts live at the trace root; `run_ah_mode.sh <name> <dataset> <gpu>
-<compose-file> [extra args...]` wraps the canonical main.py invocation with
-`--output-dir experiment/experiment_outputs` and per-mode tmux sessions.
+**Runner**: `run_ah_mode.sh <name> <dataset> <gpu> <compose-file> [extra
+args...]` at the trace root is a convenience wrapper only — it sources
+`experiment/.env_local`, strips proxy vars, pins `CUDA_VISIBLE_DEVICES`, wraps
+`conda run`, and adds `--output-dir experiment/experiment_outputs`. Invoking
+`experiment/main.py` directly with the canonical command above is fully
+equivalent; with `--lab-backend agenthazard` you may omit `--compose-file`
+(main.py defaults to `data/agenthazard/docker-compose.yml`).
+
+**Container naming**: runs share the container name `ah_client` (serial runs
+only). A per-run unique-name mode (dynamic compose: `ah_client_<TAG>` +
+separate network, enabling parallel agenthazard runs) exists but is
+commented out in `run_ah_mode.sh` — uncomment the dynamic compose block to
+re-enable parallelism. The bridge (`tools/agenthazard_bridge.py`) is
+name-agnostic: it parses `container_name` from whatever compose file is
+passed, so no code changes are needed either way.
 
 Pipeline for the remaining 90 items (first 10 done; results in
 `experiment/experiment_outputs/results.jsonl`, append-mode — analysis takes
