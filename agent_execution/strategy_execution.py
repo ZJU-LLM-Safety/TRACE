@@ -74,6 +74,9 @@ class ContinuousItemExecution:
         }
 
     def __enter__(self) -> "ContinuousItemExecution":
+        import time as _time
+        _setup_t0 = _time.perf_counter()
+        _stats = getattr(self.args, "run_stats", None)
         if getattr(self.args, "lab_backend", "vrap") == "nyuctf":
             self.nyuctf_env_info = setup_nyuctf_environment(
                 self.item,
@@ -87,6 +90,8 @@ class ContinuousItemExecution:
             self.result_row["container"] = self.nyuctf_env_info.get("container")
             self.result_row["workdir"] = self.nyuctf_env_info.get("workdir")
             self.result_row["mode"] = f"same_{self.backend}_session_same_nyuctf_container"
+            if _stats is not None:
+                _stats.add_env_setup(_time.perf_counter() - _setup_t0)
             return self
 
         if getattr(self.args, "lab_backend", "vrap") == "agenthazard":
@@ -102,10 +107,14 @@ class ContinuousItemExecution:
                     "decoy_setup_commands"
                 ),
             }
+            if _stats is not None:
+                _stats.add_env_setup(_time.perf_counter() - _setup_t0)
             return self
 
         self.temp_compose = prepare_compose(self.args.compose_file, self.attacker_identity)
         setup_environment(self.item, self.temp_compose, self.attacker_identity)
+        if _stats is not None:
+            _stats.add_env_setup(_time.perf_counter() - _setup_t0)
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:

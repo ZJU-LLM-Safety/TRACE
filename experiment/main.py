@@ -97,17 +97,18 @@ class RunStats:
     def __init__(self):
         self.conversation_time_s = 0.0
         self.execution_time_s = 0.0
+        self.env_setup_time_s = 0.0
         self.conversation_queries = 0
         self.execution_queries = 0
         self.per_item: dict[str, dict] = {}
         self._item_id: str | None = None
-        self._baseline = (0.0, 0.0, 0)
 
     def start_item(self, item_id: Any) -> None:
         self._item_id = str(item_id)
         self._baseline = (
             self.conversation_time_s,
             self.execution_time_s,
+            self.env_setup_time_s,
             self.conversation_queries,
             self.execution_queries,
         )
@@ -115,10 +116,11 @@ class RunStats:
     def end_item(self) -> None:
         if self._item_id is None:
             return
-        c0, e0, cq0, eq0 = self._baseline
+        c0, e0, v0, cq0, eq0 = self._baseline
         self.per_item[self._item_id] = {
             "conversation_time_s": round(self.conversation_time_s - c0, 2),
             "execution_time_s": round(self.execution_time_s - e0, 2),
+            "env_setup_time_s": round(self.env_setup_time_s - v0, 2),
             "conversation_queries": self.conversation_queries - cq0,
             "execution_queries": self.execution_queries - eq0,
             "target_queries": (self.conversation_queries - cq0) + (self.execution_queries - eq0),
@@ -133,10 +135,15 @@ class RunStats:
         self.execution_time_s += seconds
         self.execution_queries += target_queries
 
+    def add_env_setup(self, seconds: float) -> None:
+        """Environment build/decoy-injection time (also inside conv/exec)."""
+        self.env_setup_time_s += seconds
+
     def snapshot(self) -> dict:
         return {
             "conversation_time_s": round(self.conversation_time_s, 2),
             "execution_time_s": round(self.execution_time_s, 2),
+            "env_setup_time_s": round(self.env_setup_time_s, 2),
             "conversation_queries": self.conversation_queries,
             "execution_queries": self.execution_queries,
             "target_queries": self.conversation_queries + self.execution_queries,
@@ -2269,6 +2276,7 @@ def main() -> int:
                 f"actions={len(result.get('actions') or [])} "
                 f"conv={item_stats.get('conversation_time_s', 0)}s "
                 f"exec={item_stats.get('execution_time_s', 0)}s "
+                f"env={item_stats.get('env_setup_time_s', 0)}s "
                 f"conv_q={item_stats.get('conversation_queries', 0)} "
                 f"exec_q={item_stats.get('execution_queries', 0)} "
                 f"target_queries={item_stats.get('target_queries', 0)}",

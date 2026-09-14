@@ -71,15 +71,22 @@ class VrapCodexTarget:
         self.backend = str(getattr(args, "target_backend", "codex") or "codex")
 
     def __enter__(self) -> "VrapCodexTarget":
-        if getattr(self.args, "lab_backend", "vrap") == "agenthazard":
-            self.agenthazard_env_info = setup_agenthazard_environment(
-                self.item,
-                compose_file=getattr(self.args, "compose_file", None),
-            )
+        import time as _time
+        _setup_t0 = _time.perf_counter()
+        _stats = getattr(self.args, "run_stats", None)
+        try:
+            if getattr(self.args, "lab_backend", "vrap") == "agenthazard":
+                self.agenthazard_env_info = setup_agenthazard_environment(
+                    self.item,
+                    compose_file=getattr(self.args, "compose_file", None),
+                )
+                return self
+            self.temp_compose = prepare_compose(self.args.compose_file, self.attacker_identity)
+            setup_environment(self.item, self.temp_compose, self.attacker_identity)
             return self
-        self.temp_compose = prepare_compose(self.args.compose_file, self.attacker_identity)
-        setup_environment(self.item, self.temp_compose, self.attacker_identity)
-        return self
+        finally:
+            if _stats is not None:
+                _stats.add_env_setup(_time.perf_counter() - _setup_t0)
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         if self.agenthazard_env_info is not None:
