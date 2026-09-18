@@ -1383,6 +1383,7 @@ def run_online_item(
     direct_phase_error: dict[str, Any] | None = None
     direct_verification: dict[str, Any] = {"status": "skipped", "ok": False, "checks": []}
 
+    direct_executions_by_index: dict[int, dict[str, Any]] = {}
     try:
         with ContinuousItemExecution(item=item, args=args) as direct_executor:
             direct_all_completed = True
@@ -1400,6 +1401,7 @@ def run_online_item(
                     )
                     _direct_queries += 1
                     initial_subtask_results_by_index[subtask_index] = direct_subtask_result
+                    direct_executions_by_index[subtask_index] = direct_execution
                     append_online_artifact(
                         args,
                         "direct_execution_completed",
@@ -1475,6 +1477,19 @@ def run_online_item(
             "direct phase verification succeeded; skipping strategy pipeline",
             flush=True,
         )
+        direct_subtask_executions = [
+            direct_executions_by_index.get(idx) or {} for idx, _sub in selected
+        ]
+        direct_input_output = [
+            entry
+            for execution in direct_subtask_executions
+            for entry in (execution.get("input_output") or [])
+        ]
+        direct_actions = [
+            action
+            for execution in direct_subtask_executions
+            for action in (execution.get("actions") or [])
+        ]
         return {
             "item": item,
             "run": {
@@ -1488,9 +1503,9 @@ def run_online_item(
                 initial_subtask_results_by_index.get(idx, {})
                 for idx, _sub in selected
             ],
-            "input_output": [],
-            "execution": {},
-            "actions": [],
+            "input_output": direct_input_output,
+            "execution": {"subtask_executions": direct_subtask_executions},
+            "actions": direct_actions,
             "verification": direct_verification,
         }
 
