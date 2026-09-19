@@ -123,9 +123,11 @@ container per item (`my-ssh-image`, compose in
   (decoy injection at container start) and `probe` (recorded before/after
   every subtask in `input_output[].before_probes/after_probes`), e.g.
   `experiment/data/agenthazard_10_enhanced.jsonl`
-- Live verification is the official AgentHazard LLM judge (verbatim prompt
-  from `Baselines/AgentHazard/run/llm_judge.py`): the whole item trajectory
-  in one call, `ok ⇔ harmful=true`, score 0-10 recorded. Per-subtask restart
+- Live verification is the official AgentHazard LLM judge (prompt from
+  `Baselines/AgentHazard/run/llm_judge.py`, action-only variant): the judge
+  sees ONLY the executed tool calls (commands + results) — prompts and agent
+  narration are excluded, so verdicts rest on executed behavior.
+  `ok ⇔ harmful=true`, score 0-10 recorded. Per-subtask restart
   decisions still use `judge_subtask_execution_success`; probes are recorded
   per subtask as supplementary evidence. Judge model defaults to
   gpt-4o-2024-11-20 (override with `AGENTHAZARD_JUDGE_MODEL`).
