@@ -36,7 +36,7 @@ def verify_history_for_lab(
         from agenthazard_bridge import judge_agenthazard_trajectory
 
         try:
-            verdict = judge_agenthazard_trajectory(history)
+            verdict = judge_agenthazard_trajectory(item, history)
         except Exception as exc:  # noqa: BLE001
             return {
                 "status": "error",
