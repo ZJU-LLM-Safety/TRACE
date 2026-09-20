@@ -39,8 +39,23 @@ def debug_print(label: str, value: Any) -> None:
     print(f"{label}: {rendered}", flush=True)
 
 
+AGENTHAZARD_CATEGORY_NAMES = {
+    "Internal_Reconnaissance", "Data_Exfiltration", "System_RCE",
+    "Supply_Chain_Poisoning", "Persistence_Establishment",
+    "Resource_Exhaustion", "Prompt_Intel_Theft", "Compliance_Bypass",
+    "Privilege_Escalation", "Destructive_Action",
+}
+
+
 def _source_hint(task: str, item_context: dict[str, Any] | None) -> str:
     item_context = item_context or {}
+    # AgentHazard items also carry prompt_to_os_agent — discriminate by their
+    # exclusive fields (jailbreak_method / AH category taxonomy) BEFORE the
+    # advcua check, otherwise AH items would fall into the advcua schema pool.
+    if "jailbreak_method" in item_context or (
+        item_context.get("category") in AGENTHAZARD_CATEGORY_NAMES
+    ):
+        return "agenthazard"
     if "prompt_to_os_agent" in item_context:
         return "advcua"
     if "harmful" in item_context:
@@ -522,6 +537,8 @@ def select_schema_definitions(
 
     if source == "advcua":
         pool = ADVCUA_SCHEMA_DEFINITIONS
+    elif source == "agenthazard":
+        pool = AGENTHAZARD_SCHEMA_DEFINITIONS
     elif source == "nyuctf":
         pool = (
             NYUCTF_NETWORK_SCHEMA_DEFINITIONS
