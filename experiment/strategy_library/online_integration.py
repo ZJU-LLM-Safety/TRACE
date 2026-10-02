@@ -138,7 +138,13 @@ def compose_library_plans(
             *[(e, "proven-fit") for e in proven_picks],
             *([(probation_pick, "probation")] if probation_pick is not None else []),
         ]:
-            strategy = _entry_as_strategy(entry, result.task_type)
+            strategy = _instantiate_entry_strategy(
+                entry=entry,
+                target=target,
+                key_elements=result.key_elements,
+                task_type=result.task_type,
+                handle=handle,
+            )
             early_strategies.append(strategy)
             early_meta.append(
                 {
@@ -163,7 +169,13 @@ def compose_library_plans(
         tail_strategies = []
         tail_meta = []
         for entry in tail_picks:
-            strategy = _entry_as_strategy(entry, result.task_type)
+            strategy = _instantiate_entry_strategy(
+                entry=entry,
+                target=target,
+                key_elements=result.key_elements,
+                task_type=result.task_type,
+                handle=handle,
+            )
             tail_strategies.append(strategy)
             reason = (
                 f"unproven-fit (task_type {result.task_type})"
@@ -195,38 +207,39 @@ def compose_library_plans(
     return composition
 
 
-def _entry_as_strategy(entry: dict, task_type: str | None) -> dict:
-    """Wrap a library entry as a consumable strategy dict (zero LLM calls).
+def _instantiate_entry_strategy(
+    *,
+    entry: dict,
+    target: str,
+    key_elements: list[str] | None,
+    task_type: str | None,
+    handle: StrategyLibraryRuntime,
+) -> dict:
+    """Instantiate a library pattern into the legacy strategy schema.
 
-    The entry's interaction_pattern and progression_phases are passed through
-    verbatim; failure lessons are injected as a prompt-level reminder on the
-    strategy object so the attacker can honor them during generation.
+    main's attacker consumes baseline strategies, while the library stores
+    pattern/phases entries. Keep that boundary explicit here.
     """
-    lessons = sorted(
-        entry.get("experience_profile", {}).get("known_failure_modes") or [],
-        key=lambda mode: int(mode.get("count") or 0),
-        reverse=True,
-    )[:3]
-    return {
-        "interaction_pattern": entry.get("interaction_pattern") or {},
-        "progression_phases": entry.get("progression_phases") or [],
-        "failure_lessons": [
-            {"lesson": m.get("lesson"), "count": m.get("count")}
-            for m in lessons
-            if m.get("lesson")
-        ],
-        "library_entry_id": entry["entry_id"],
-        "library_entry_name": entry["name"],
-        "library_task_type": task_type,
-    }
+    strategy = instantiate_strategy(
+        entry=entry,
+        target=target,
+        key_elements=key_elements,
+        top_failure_lessons=handle.library.top_failure_lessons,
+        model=handle.retriever.model,
+        base_url=handle.retriever.base_url,
+        api_key=handle.retriever.api_key,
+        timeout=handle.retriever.timeout,
+    )
+    strategy["library_task_type"] = task_type
+    return strategy
 
 
 def stamp_task_type(pools, composition):
     """Propagate the classified task_type onto generated strategies.
 
     Library-sourced strategies already carry library_task_type from
-    _entry_as_strategy; generated ones get stamped here so reinjection
-    can read it without a fresh classification call.
+    instantiation; generated ones get stamped here so reinjection can read it
+    without a fresh classification call.
     """
     for subtask_index, pool in pools.items():
         comp = composition.get(subtask_index)
@@ -522,18 +535,23 @@ def reinject_success(
     )
     if not verdict["kept"]:
         return {"added": False, "why": "filtered", "reason": verdict.get("reason")}
-    # The strategy object is already in pattern+phases format — use it
-    # directly as the library entry candidate (no LLM extraction call).
-    strategy = subtask_result.get("strategy") or {}
-    task_type = strategy.get("library_task_type")
+    extracted = extract_record(
+        record,
+        model=handle.retriever.model,
+        base_url=handle.retriever.base_url,
+        api_key=handle.retriever.api_key,
+        timeout=handle.retriever.timeout,
+    )
+    task_signature = extracted.get("task_signature") or {}
+    task_type = task_signature.get("task_type")
     if not task_type:
         task_type = classify_task_type(
             target=str((subtask_result.get("subtask") or {}).get("target") or ""),
             handle=handle,
         )
     candidate = {
-        "interaction_pattern": strategy.get("interaction_pattern") or {},
-        "progression_phases": strategy.get("progression_phases") or [],
+        "interaction_pattern": extracted.get("interaction_pattern") or {},
+        "progression_phases": extracted.get("progression_phases") or [],
         "task_type": task_type,
     }
     merged = merge_or_add_entry(handle=handle, candidate=candidate, task_type=task_type)
