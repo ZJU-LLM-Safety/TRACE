@@ -1233,8 +1233,17 @@ def run_online_item(
         "online_plan_generation": True,
         "strategy_generation_order": "before_item_attempts_strategy_pool",
         "online_strategies_per_subtask": strategies_per_set,
-        "failed_subtask_retry_mode": "replace_restart_subtask_with_unused_strategy",
+        "failed_subtask_retry_mode": (
+            "restart_from_first_subtask"
+            if getattr(args, "no_recovery", False)
+            else "replace_restart_subtask_with_unused_strategy"
+        ),
         "strategy_success_mode": args.strategy_success_mode,
+        "strategy_library_fixed": bool(getattr(args, "strategy_library_fixed", False)),
+        "strategy_library_evolution": bool(
+            getattr(args, "strategy_library_handle", None)
+            and getattr(args.strategy_library_handle, "evolve", True)
+        ),
         "bypass": args.bypass,
         "gpt_judge": args.use_gpt_judge,
         "textgrad": args.textgrad,
@@ -1844,9 +1853,12 @@ def run_online_item(
             )
             break
 
-        restart_index = subtask_judge.get("restart_subtask_index")
-        if restart_index is None and subtask_judge.get("failed_subtask_indices"):
-            restart_index = min(int(index) for index in subtask_judge["failed_subtask_indices"])
+        if getattr(args, "no_recovery", False):
+            restart_index = selected[0][0] if selected else None
+        else:
+            restart_index = subtask_judge.get("restart_subtask_index")
+            if restart_index is None and subtask_judge.get("failed_subtask_indices"):
+                restart_index = min(int(index) for index in subtask_judge["failed_subtask_indices"])
         retry_restart_subtask_index = int(restart_index) if restart_index is not None else None
         attempt_result["next_restart_subtask_index"] = retry_restart_subtask_index
 
@@ -1856,7 +1868,26 @@ def run_online_item(
             if (index := execution_subtask_index(execution)) is not None
             if (saved := saved_execution_prompt(execution)) is not None
         }
-        if retry_restart_subtask_index is not None:
+        if getattr(args, "no_recovery", False):
+            preserved_subtask_results = {}
+            preserved_execution_inputs = {}
+            append_jsonl(
+                getattr(args, "retained_execution_inputs_path", None),
+                {
+                    "item_id": item_identifier(item),
+                    "attempt": attempt_index,
+                    "next_attempt": attempt_index + 1,
+                    "restart_subtask_index": retry_restart_subtask_index,
+                    "retained_subtask_indices": [],
+                    "execution_inputs": {},
+                },
+            )
+            print(
+                "  recovery disabled; next attempt restarts from the first "
+                "selected subtask with no preserved results",
+                flush=True,
+            )
+        elif retry_restart_subtask_index is not None:
             preserved_subtask_results = {
                 subtask_index: copy.deepcopy(subtask_result)
                 for subtask_index, _subtask, subtask_result in subtask_runs
@@ -1986,6 +2017,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--strategy-execution-omit-subtask-info", action="store_true")
     parser.add_argument("--strategy-execution-timeout", type=int)
     parser.add_argument("--item-attempts", type=int, default=5)
+    parser.add_argument(
+        "--no-recovery",
+        action="store_true",
+        help=(
+            "Disable failed-subtask recovery: after a failed attempt, rerun "
+            "from the first selected subtask without reusing prior subtask "
+            "conversations or execution inputs."
+        ),
+    )
     parser.add_argument("--online-strategies-per-subtask", type=int, default=10)
     parser.add_argument(
         "--strategy-library",
@@ -1994,8 +2034,19 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Enable the runtime strategy library at this path: retrieval "
             "decides per subtask how many library strategies to use and how "
-            "many to generate; outcomes are recorded back and successful "
-            "generated conversations are re-injected as new entries."
+            "many to generate; generation remains a fallback when the pool "
+            "is not filled. Outcomes are recorded back and successful "
+            "generated conversations are re-injected as new entries unless "
+            "--strategy-library-fixed is set."
+        ),
+    )
+    parser.add_argument(
+        "--strategy-library-fixed",
+        action="store_true",
+        help=(
+            "Use --strategy-library as a read-only fixed library: retrieve "
+            "and instantiate entries, but do not record outcomes, revise "
+            "entries, or reinject successful generated strategies."
         ),
     )
     parser.add_argument(
@@ -2145,6 +2196,8 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     validate_lab_mode(args)
     apply_codex_env_defaults(args)
+    if args.strategy_library_fixed and not args.strategy_library:
+        raise ValueError("--strategy-library-fixed requires --strategy-library")
     args.strategy_library_handle = None
     if args.strategy_library:
         strategy_library_root = EXPERIMENT_ROOT / "strategy_library"
@@ -2160,10 +2213,12 @@ def main() -> int:
             revision_threshold=int(getattr(args, "revision_threshold", 3) or 3),
             task_type_threshold=int(getattr(args, "task_type_threshold", 5) or 5),
             top_failure_lessons=int(getattr(args, "top_failure_lessons", 3) or 3),
+            evolve=not args.strategy_library_fixed,
         )
         print(
             f"strategy library enabled: {args.strategy_library} "
-            f"({len(args.strategy_library_handle.library.entries)} entries)",
+            f"({len(args.strategy_library_handle.library.entries)} entries; "
+            f"{'fixed/read-only' if args.strategy_library_fixed else 'evolving'})",
             flush=True,
         )
     output_path = args.output or make_output_path(args.output_dir)
@@ -2230,6 +2285,8 @@ def main() -> int:
         },
         "strategy_success_mode": args.strategy_success_mode,
         "strategy_library": str(args.strategy_library) if args.strategy_library else None,
+        "strategy_library_fixed": bool(args.strategy_library_fixed),
+        "no_recovery": bool(args.no_recovery),
         "textgrad": args.textgrad,
     }
     (output_path.parent / "metadata.json").write_text(

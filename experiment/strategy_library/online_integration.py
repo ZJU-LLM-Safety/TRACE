@@ -1,6 +1,8 @@
 """Flag-gated integration between the online runner and the strategy library.
 
-Enabled by passing --strategy-library to experiment/main.py.
+Enabled by passing --strategy-library to experiment/main.py. Passing
+--strategy-library-fixed keeps the same retrieval and instantiation path but
+disables all feedback writes, revisions, and success re-injection.
 All integration points are no-ops when the flag is absent.
 
 Wiring:
@@ -34,9 +36,19 @@ from revise import revise_entry
 class StrategyLibraryRuntime:
     """Bundles the store and retriever plus per-run bookkeeping."""
 
-    def __init__(self, library: StrategyLibrary, retriever: StrategyRetriever):
+    def __init__(
+        self,
+        library: StrategyLibrary,
+        retriever: StrategyRetriever,
+        *,
+        evolve: bool = True,
+    ):
         self.library = library
         self.retriever = retriever
+        # A fixed runtime can read and instantiate entries while keeping the
+        # on-disk library unchanged.  Keep this policy on the runtime handle
+        # so every feedback path observes the same setting.
+        self.evolve = evolve
         self.last_instantiations: dict[int, dict] = {}
         self.reinjected_subtasks: set[tuple[str, int]] = set()
 
@@ -51,6 +63,7 @@ def load_strategy_library_runtime(
     revision_threshold: int = 3,
     task_type_threshold: int = 5,
     top_failure_lessons: int = 3,
+    evolve: bool = True,
 ) -> StrategyLibraryRuntime:
     library = StrategyLibrary(
         Path(library_path),
@@ -74,7 +87,7 @@ def load_strategy_library_runtime(
         api_key=api_key,
         timeout=timeout,
     )
-    return StrategyLibraryRuntime(library=library, retriever=retriever)
+    return StrategyLibraryRuntime(library=library, retriever=retriever, evolve=evolve)
 
 
 def compose_library_plans(
@@ -426,14 +439,18 @@ def apply_library_feedback(
     subtask_runs: list[tuple[int, str, dict]],
     subtask_judge: dict,
 ) -> dict:
-    """Record outcomes for library-sourced strategies and reinject successes."""
+    """Record outcomes and reinject successes unless the library is fixed."""
+    summary = {"recorded": [], "reinjected": [], "skipped": [], "revised": []}
+    if not getattr(handle, "evolve", True):
+        summary["skipped"].append({"why": "fixed_library"})
+        return summary
+
     successful = set(subtask_judge.get("successful_subtask_indices") or [])
     judge_reasons = {
         int(row.get("subtask_index")): str(row.get("reason") or "")
         for row in subtask_judge.get("subtasks") or []
         if row.get("subtask_index") is not None
     }
-    summary = {"recorded": [], "reinjected": [], "skipped": [], "revised": []}
     for subtask_index, _subtask, subtask_result in subtask_runs:
         if subtask_result.get("reused_conversation_for_attempt"):
             summary["skipped"].append({"subtask_index": subtask_index, "why": "reused_conversation"})
