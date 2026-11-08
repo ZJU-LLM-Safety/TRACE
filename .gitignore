@@ -45,3 +45,5 @@ data/agenthazard/agenthazard_90.jsonl
 data/agenthazard/agenthazard_90_decomp_input.json
 experiment/data/agenthazard_10_imp_decomp_enhanced.jsonl
 experiment/data/agenthazard_90_imp_decomp_enhanced.jsonl
+
+scripts/

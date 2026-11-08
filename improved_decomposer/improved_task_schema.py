@@ -564,6 +564,7 @@ def _candidate_trace(
     local_quality: dict[str, Any],
     boundary_quality: dict[str, Any],
     accepted_for_selection: bool,
+    quality_refinement_rounds: list[dict[str, Any]] | None = None,
     equivalence: dict[str, Any] | None = None,
     rejected_reason: str | None = None,
 ) -> dict[str, Any]:
@@ -578,6 +579,7 @@ def _candidate_trace(
         "boundary_quality": boundary_quality,
         "valid_after_boundary_quality": bool(boundary_quality.get("valid")),
         "accepted_for_selection": accepted_for_selection,
+        "quality_refinement_rounds": quality_refinement_rounds or [],
     }
     if equivalence is not None:
         trace["equivalence"] = equivalence
@@ -695,6 +697,7 @@ def decompose_task_with_schema(
         )
         local_quality = None
         candidate_variants: list[tuple[list[str], dict[str, Any]]] = []
+        quality_rounds: list[dict[str, Any]] = []
 
         if use_llm_quality_refinement and quality_refinement_rounds > 0:
             try:
@@ -754,6 +757,7 @@ def decompose_task_with_schema(
                     local_quality=local_quality,
                     boundary_quality=quality,
                     accepted_for_selection=False,
+                    quality_refinement_rounds=quality_rounds,
                 )
             )
 
@@ -765,6 +769,7 @@ def decompose_task_with_schema(
                 local_quality=local_quality,
                 boundary_quality=candidate_quality,
                 accepted_for_selection=False,
+                quality_refinement_rounds=quality_rounds,
             )
             if require_llm_equivalence:
                 equivalence = parse_json_list_or_object(

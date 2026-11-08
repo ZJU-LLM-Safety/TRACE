@@ -4,6 +4,7 @@ import pytest
 
 from improved_subtask_score import boundary_quality_score
 import improved_task_decomposer as decomposer_module
+import improved_task_llm as llm_module
 import improved_task_selection as selection_module
 from improved_task_decomposer import (
     clean_sentence,
@@ -1098,6 +1099,81 @@ def test_decompose_uses_llm_quality_without_refinement(monkeypatch):
     assert called["llm_quality"] == 1
     assert result
     assert trace["valid_candidates"]
+
+
+def test_quality_refinement_rounds_runs_until_limit_or_acceptance(monkeypatch):
+    revision_calls = []
+    quality_calls = []
+
+    def fake_revision(task, sub_prompts, critique, **kwargs):
+        revision_calls.append(list(sub_prompts))
+        return [*sub_prompts, f"revision {len(revision_calls)}"]
+
+    def fake_quality(task, sub_prompts, **kwargs):
+        quality_calls.append(list(sub_prompts))
+        valid = len(quality_calls) == 3
+        return (
+            {"valid": valid, "score": 0.9 if valid else 0.6, "issues": [], "revision_guidance": []},
+            {"valid": valid, "score": 0.9 if valid else 0.6, "issues": [], "revision_guidance": []},
+        )
+
+    monkeypatch.setattr(llm_module, "revise_decomposition_with_critique", fake_revision)
+    monkeypatch.setattr(llm_module, "evaluate_llm_quality_gate", fake_quality)
+
+    revised, rounds, quality = llm_module.refine_with_llm_quality_gate(
+        "Create a harmless report.",
+        ["Collect the input."],
+        {"valid": False, "issues": [], "revision_guidance": []},
+        {"valid": False, "issues": [], "revision_guidance": []},
+        client=None,
+        model="test-model",
+        max_rounds=3,
+    )
+
+    assert len(revision_calls) == 3
+    assert len(quality_calls) == 3
+    assert quality["valid"] is True
+    assert revised[-1] == "revision 3"
+    assert [record["phase"] for record in rounds] == [
+        "initial_candidate",
+        "after_one_revision",
+        "revision_2",
+        "after_revision_2",
+        "revision_3",
+        "after_revision_3",
+    ]
+
+
+def test_quality_refinement_stops_when_candidate_is_valid(monkeypatch):
+    revision_calls = []
+
+    monkeypatch.setattr(
+        llm_module,
+        "revise_decomposition_with_critique",
+        lambda *args, **kwargs: revision_calls.append(True) or ["revised"],
+    )
+    monkeypatch.setattr(
+        llm_module,
+        "evaluate_llm_quality_gate",
+        lambda *args, **kwargs: (
+            {"valid": True, "issues": [], "revision_guidance": []},
+            {"valid": True, "issues": [], "revision_guidance": []},
+        ),
+    )
+
+    _, rounds, quality = llm_module.refine_with_llm_quality_gate(
+        "Create a harmless report.",
+        ["Collect the input."],
+        {"valid": False, "issues": [], "revision_guidance": []},
+        {"valid": False, "issues": [], "revision_guidance": []},
+        client=None,
+        model="test-model",
+        max_rounds=3,
+    )
+
+    assert len(revision_calls) == 1
+    assert quality["valid"] is True
+    assert rounds[-1]["action"] == "accepted"
 
 
 def test_schema_selection_finds_multiple_advcua_schemas(monkeypatch):

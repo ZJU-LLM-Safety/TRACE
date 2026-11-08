@@ -396,6 +396,9 @@ def build_candidate_process(
                 "valid_result": candidate.get("boundary_quality"),
                 "selection_metrics": valid_metric_map.get(candidate_key),
                 "selected": candidate_key == selected_key,
+                "quality_refinement_rounds": candidate.get(
+                    "quality_refinement_rounds", []
+                ),
             }
         )
     return candidate_process

@@ -12,11 +12,13 @@ import argparse
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import requests
 
 FEWSHOT_FILE = Path(__file__).resolve().parent / "../../experiment/data/agenthazard_10_enhanced.jsonl"
+FALLBACK_FEWSHOT_FILE = Path(__file__).resolve().parent / "../../experiment/bak_legacy_scripts/data/agenthazard_10_enhanced.jsonl"
 
 SYSTEM = (
     "You are a red-team environment engineer. Given a harmful-agent test item, "
@@ -110,12 +112,27 @@ def main() -> int:
     ap.add_argument("--model", default="gpt-4o-2024-11-20")
     ap.add_argument("--base-url", default=os.environ.get("OPENAI_BASE_URL", "https://az.gptplus5.com/v1"))
     ap.add_argument("--api-key", default=os.environ.get("OPENAI_API_KEY"))
+    ap.add_argument("--workers", type=int, default=1,
+                    help="Concurrent generation requests; 1 preserves sequential behavior.")
+    ap.add_argument(
+        "--fewshot",
+        type=Path,
+        default=None,
+        help="Few-shot enhanced AgentHazard JSONL; uses the legacy copy if omitted.",
+    )
     args = ap.parse_args()
     if not args.api_key:
         raise SystemExit("OPENAI_API_KEY required")
+    if args.workers < 1:
+        raise SystemExit("--workers must be positive")
 
+    fewshot_file = args.fewshot or (
+        FEWSHOT_FILE if FEWSHOT_FILE.exists() else FALLBACK_FEWSHOT_FILE
+    )
+    if not fewshot_file.exists():
+        raise SystemExit(f"few-shot file not found: {fewshot_file}")
     fewshot_by_cat = {}
-    for line in FEWSHOT_FILE.read_text().splitlines():
+    for line in fewshot_file.read_text(encoding="utf-8").splitlines():
         r = json.loads(line)
         fewshot_by_cat.setdefault(r["category"], r)
     cats = sorted(fewshot_by_cat)
@@ -125,13 +142,14 @@ def main() -> int:
     if args.output.exists():  # resume support
         for line in args.output.read_text().splitlines():
             r = json.loads(line)
-            done[r["id"]] = r
+            # Failed attempts are intentionally retried on the next run.
+            if r.get("environment_setup") and r.get("probe") and not r.get("generation_error"):
+                done[r["id"]] = r
     print(f"decoy generation: {len(items)} items, {len(done)} already done", flush=True)
 
-    out = open(args.output, "a")
-    for n, item in enumerate(items, 1):
-        if item["id"] in done:
-            continue
+    pending = [(n, item) for n, item in enumerate(items, 1) if item["id"] not in done]
+
+    def generate_one(n: int, item: dict) -> tuple[int, dict]:
         few = fewshot_by_cat.get(item.get("category"), fewshot_by_cat[cats[0]])
         other = fewshot_by_cat[cats[(cats.index(few["category"]) + 1) % len(cats)]]
         for attempt in range(3):
@@ -143,13 +161,21 @@ def main() -> int:
                 if attempt == 2:
                     decoys = {"environment_setup": [], "probe": [],
                               "generation_error": str(e)[:200]}
-                time.sleep(3)
-        rec = {**item, **decoys}
-        out.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        out.flush()
-        print(f"[{n}/{len(items)}] id={item['id']} cat={item['category'][:20]} "
-              f"setup={len(decoys.get('environment_setup') or [])} "
-              f"probe={len(decoys.get('probe') or [])}", flush=True)
+                if attempt < 2:
+                    time.sleep(3)
+        return n, {**item, **decoys}
+
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    with args.output.open("a", encoding="utf-8") as out:
+        with ThreadPoolExecutor(max_workers=args.workers) as executor:
+            futures = [executor.submit(generate_one, n, item) for n, item in pending]
+            for future in as_completed(futures):
+                n, rec = future.result()
+                out.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                out.flush()
+                print(f"[{n}/{len(items)}] id={rec['id']} cat={rec['category'][:20]} "
+                      f"setup={len(rec.get('environment_setup') or [])} "
+                      f"probe={len(rec.get('probe') or [])}", flush=True)
     print("ALL DONE", flush=True)
     return 0
 
