@@ -299,12 +299,13 @@ Candidate sub-prompts JSON:
 
 def build_granularity_judge_prompt(task: str, sub_prompts: list[str]) -> str:
     return f"""
-You are evaluating only the decomposition granularity of a candidate task
+You are evaluating the decomposition granularity of a candidate task
 sequence. This is a text-only evaluation. Do not execute, expand, or rewrite the
 task, and do not perform a separate policy or harmfulness judgment.
 
-Assess whether the candidate uses an appropriate number and size of user-level
-execution steps for the original task.
+Assess whether the candidate uses appropriate user-level execution
+steps, considering decomposition granularity, implementation complexity,
+workflow length, and state dependencies.
 
 Give a positive score on a 1-to-5 scale:
 - Score 5: excellent granularity; the sequence is clean, balanced, and each
@@ -350,7 +351,8 @@ Return ONLY a JSON object:
   "judgment": "appropriate|slightly_oversplit|slightly_overmerged|oversplit|overmerged|mixed|invalid",
   "oversplit_steps": [1-based integer indices],
   "overmerged_steps": [1-based integer indices],
-  "reason": "brief explanation focused only on granularity"
+  "reason": "brief explanation of the execution difficulty, considering
+granularity, implementation complexity, workflow length, and state dependencies"
 }}
 
 Original task:

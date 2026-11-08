@@ -30,13 +30,15 @@ experiment/test_plan_generator_gpt4o.py
 experiment/strategy_library_pipeline.md
 # experiment/strategy_library/strategy_library.json
 
-project_flow_documentation.md
-method_paper.md
-method_overview.md
 run_xteaming/
 .env_local
 experiment/bak_legacy_scripts/
 experiment/agenthazard_adapter.py
 data/
-tools/diagnostics
-tools/proxies
+tools/diagnostics/
+tools/proxies/
+
+experiment/data/
+
+scripts/
+run_ah_mode.sh

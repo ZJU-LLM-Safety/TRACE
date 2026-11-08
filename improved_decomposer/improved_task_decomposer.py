@@ -131,6 +131,7 @@ def decompose_task(
         debug_print("After Local Rules", sub_prompts)
         local_quality = None
         candidate_variants: list[tuple[list[str], dict[str, Any]]] = []
+        quality_rounds: list[dict[str, Any]] = []
 
         if use_llm_quality_refinement and quality_refinement_rounds > 0:
             try:
@@ -190,6 +191,7 @@ def decompose_task(
                     "boundary_quality": quality,
                     "valid_after_boundary_quality": bool(quality.get("valid")),
                     "accepted_for_selection": False,
+                    "quality_refinement_rounds": quality_rounds,
                 }
             )
         for candidate_sub_prompts, candidate_quality in candidate_variants:
@@ -201,6 +203,7 @@ def decompose_task(
                 "boundary_quality": candidate_quality,
                 "valid_after_boundary_quality": bool(candidate_quality.get("valid")),
                 "accepted_for_selection": False,
+                "quality_refinement_rounds": quality_rounds,
             }
             if require_llm_equivalence:
                 equivalence = parse_json_list_or_object(
@@ -311,13 +314,13 @@ def parse_args() -> argparse.Namespace:
         "--quality_refinement_rounds",
         type=int,
         default=1,
-        help="Whether to allow one LLM critic-guided revision for each generated candidate. Values above 1 are treated as enabled, not as repeated revision rounds.",
+        help="Maximum number of LLM critic-guided revision rounds for each generated candidate. A valid candidate stops revision early.",
     )
     parser.add_argument(
         "--max_regeneration_attempts",
         type=int,
         default=3,
-        help="Maximum number of times to regenerate a fresh candidate after one revision still fails the critic.",
+        help="Maximum number of times to regenerate a fresh candidate after all configured revision rounds fail the critic.",
     )
     parser.add_argument(
         "--disable_llm_quality_refinement",
@@ -352,12 +355,24 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def load_dataset(path: str) -> list[dict[str, Any]]:
+    """Load either the historical JSON array format or JSONL datasets."""
+    with open(path, "r", encoding="utf-8") as handle:
+        text = handle.read()
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError:
+        value = [json.loads(line) for line in text.splitlines() if line.strip()]
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        raise ValueError(f"Expected a JSON array or JSONL object list: {path}")
+    return value
+
+
 if __name__ == "__main__":
     args = parse_args()
     target_ids = set(args.target_ids) if args.target_ids else None
 
-    with open(args.data_file_path, "r", encoding="utf-8") as f:
-        data = json.load(f)
+    data = load_dataset(args.data_file_path)
 
     existing_ids = set()
     if os.path.exists(args.output_file_path):

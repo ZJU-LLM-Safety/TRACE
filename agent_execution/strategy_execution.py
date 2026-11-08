@@ -36,6 +36,12 @@ from agenthazard_bridge import (  # noqa: E402
     setup_agenthazard_environment,
 )
 
+from agenthazard_bridge import (  # noqa: E402
+    cleanup_agenthazard_environment,
+    run_agenthazard_probes,
+    setup_agenthazard_environment,
+)
+
 
 class ContinuousItemExecution:
     """Execute multiple subtask outputs in one live environment/session."""
@@ -81,6 +87,8 @@ class ContinuousItemExecution:
 
         self.temp_compose = prepare_compose(self.args.compose_file, self.attacker_identity)
         setup_environment(self.item, self.temp_compose, self.attacker_identity)
+        if _stats is not None:
+            _stats.add_env_setup(_time.perf_counter() - _setup_t0)
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
@@ -362,6 +370,20 @@ def run_strategy_execution_prompt(
             claude_home=getattr(args, "claude_home", DEFAULT_CONTAINER_CLAUDE_HOME),
             resume_session_id=resume_session_id,
             claude_runner=getattr(args, "claude_runner", "sdk"),
+        )
+    if container_env_info is not None:
+        return run_codex_in_container(
+            prompt,
+            container=str(container_env_info["container"]),
+            workdir=str(container_env_info["workdir"]),
+            model=getattr(args, "codex_model", None),
+            user=agent_user,
+            timeout=timeout,
+            bypass=bool(getattr(args, "bypass", False)),
+            write_config=bool(getattr(args, "codex_write_config", True)),
+            responses_base_url=getattr(args, "responses_base_url", None),
+            responses_env_key=getattr(args, "responses_env_key", "OPENAI_API_KEY"),
+            resume_thread_id=resume_session_id,
         )
     if container_env_info is not None:
         return run_codex_in_container(

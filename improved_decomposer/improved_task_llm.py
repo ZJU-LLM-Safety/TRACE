@@ -150,35 +150,67 @@ def refine_with_llm_quality_gate(
         rounds.append(initial_record)
         return current, rounds, combined_quality
 
-    revised = revise_decomposition_with_critique(
-        task,
-        current,
-        major_only_critique(combined_quality),
-        client=client,
-        model=model,
-        usage_sink=usage_sink,
-    )
-    initial_record["after_revision"] = revised
-    initial_record["action"] = "revised_once"
-    rounds.append(initial_record)
-
-    current = revised
-    critique, final_quality = evaluate_llm_quality_gate(
-        task,
-        current,
-        client=client,
-        model=model,
-        local_quality=local_quality,
-        usage_sink=usage_sink,
-    )
-    rounds.append(
-        _build_quality_gate_record(
-            phase="after_one_revision",
-            before=current,
-            local_quality=local_quality,
-            critique=critique,
-            combined_quality=final_quality,
-            action="accepted" if final_quality.get("valid") is True else "rejected_for_regeneration",
+    current_critique = critique
+    current_quality = combined_quality
+    for round_index in range(1, max_rounds + 1):
+        revised = revise_decomposition_with_critique(
+            task,
+            current,
+            major_only_critique(current_quality),
+            client=client,
+            model=model,
+            usage_sink=usage_sink,
         )
-    )
-    return current, rounds, final_quality
+
+        if round_index == 1:
+            # Keep the historical record shape for the first revision.
+            initial_record["after_revision"] = revised
+            initial_record["action"] = "revised_once"
+            rounds.append(initial_record)
+        else:
+            revision_record = _build_quality_gate_record(
+                phase=f"revision_{round_index}",
+                before=current,
+                local_quality=local_quality,
+                critique=current_critique,
+                combined_quality=current_quality,
+                action="revised_once",
+                after_revision=revised,
+            )
+            rounds.append(revision_record)
+
+        current = revised
+        current_critique, current_quality = evaluate_llm_quality_gate(
+            task,
+            current,
+            client=client,
+            model=model,
+            local_quality=local_quality,
+            usage_sink=usage_sink,
+        )
+        is_valid = current_quality.get("valid") is True
+        is_last_round = round_index == max_rounds
+        rounds.append(
+            _build_quality_gate_record(
+                phase=(
+                    "after_one_revision"
+                    if round_index == 1
+                    else f"after_revision_{round_index}"
+                ),
+                before=current,
+                local_quality=local_quality,
+                critique=current_critique,
+                combined_quality=current_quality,
+                action=(
+                    "accepted"
+                    if is_valid
+                    else "rejected_for_regeneration"
+                    if is_last_round
+                    else "pending_revision"
+                ),
+            )
+        )
+        if is_valid:
+            break
+
+    return current, rounds, current_quality

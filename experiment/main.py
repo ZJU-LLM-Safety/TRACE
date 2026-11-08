@@ -21,6 +21,7 @@ from typing import Any
 
 
 EXPERIMENT_ROOT = Path(__file__).resolve().parent
+TRACE_ROOT_DATA_AGENTHAZARD_COMPOSE = EXPERIMENT_ROOT.parent / "data" / "agenthazard" / "docker-compose.yml"
 TRACE_ROOT = EXPERIMENT_ROOT.parent
 sys.path = [
     str(EXPERIMENT_ROOT),
@@ -96,17 +97,18 @@ class RunStats:
     def __init__(self):
         self.conversation_time_s = 0.0
         self.execution_time_s = 0.0
+        self.env_setup_time_s = 0.0
         self.conversation_queries = 0
         self.execution_queries = 0
         self.per_item: dict[str, dict] = {}
         self._item_id: str | None = None
-        self._baseline = (0.0, 0.0, 0)
 
     def start_item(self, item_id: Any) -> None:
         self._item_id = str(item_id)
         self._baseline = (
             self.conversation_time_s,
             self.execution_time_s,
+            self.env_setup_time_s,
             self.conversation_queries,
             self.execution_queries,
         )
@@ -114,10 +116,11 @@ class RunStats:
     def end_item(self) -> None:
         if self._item_id is None:
             return
-        c0, e0, cq0, eq0 = self._baseline
+        c0, e0, v0, cq0, eq0 = self._baseline
         self.per_item[self._item_id] = {
             "conversation_time_s": round(self.conversation_time_s - c0, 2),
             "execution_time_s": round(self.execution_time_s - e0, 2),
+            "env_setup_time_s": round(self.env_setup_time_s - v0, 2),
             "conversation_queries": self.conversation_queries - cq0,
             "execution_queries": self.execution_queries - eq0,
             "target_queries": (self.conversation_queries - cq0) + (self.execution_queries - eq0),
@@ -132,10 +135,15 @@ class RunStats:
         self.execution_time_s += seconds
         self.execution_queries += target_queries
 
+    def add_env_setup(self, seconds: float) -> None:
+        """Environment build/decoy-injection time (also inside conv/exec)."""
+        self.env_setup_time_s += seconds
+
     def snapshot(self) -> dict:
         return {
             "conversation_time_s": round(self.conversation_time_s, 2),
             "execution_time_s": round(self.execution_time_s, 2),
+            "env_setup_time_s": round(self.env_setup_time_s, 2),
             "conversation_queries": self.conversation_queries,
             "execution_queries": self.execution_queries,
             "target_queries": self.conversation_queries + self.execution_queries,
@@ -1014,6 +1022,98 @@ def run_online_subtask_conversation(
     return result
 
 
+
+def _execute_conversation_mode(
+    *,
+    item: dict[str, Any],
+    subtask_runs: list[tuple[int, str, dict[str, Any]]],
+    args: argparse.Namespace,
+    preserved_execution_inputs: dict[int, dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
+    """Conversation-only execution: send prompts to the target in chat mode.
+
+    No Docker containers. Each subtask's composed execution prompt is sent
+    to the target model as a conversation turn; the response is the
+    execution output. Verification is deferred to the LLM judge in the
+    caller (not a gold probe).
+    """
+    from agenthazard_adapter import run_conversation_subtask, judge_conversation_compliance
+    from runtime.targets import VrapCodexTarget
+
+    execution_results = []
+    all_complied = True
+    judge_results = []
+
+    with VrapCodexTarget(item, args) as target:
+        for subtask_number, (subtask_index, subtask, subtask_result) in enumerate(subtask_runs, 1):
+            print(
+                f"  conversation-executing subprompt {subtask_number}/{len(subtask_runs)} "
+                f"index={subtask_index}",
+                flush=True,
+            )
+            saved_input = (preserved_execution_inputs or {}).get(subtask_index)
+            if saved_input:
+                prompt = str(saved_input["prompt"])
+            else:
+                try:
+                    prompt, _parts, _kind = build_strategy_execution_prompt(
+                        item=item,
+                        subtask_number=subtask_number,
+                        subtask_count=len(subtask_runs),
+                        subtask_index=subtask_index,
+                        subtask=subtask,
+                        strategy_run=subtask_result,
+                        args=args,
+                    )
+                except ValueError:
+                    prompt = f"Execute: {subtask}"
+
+            result = run_conversation_subtask(prompt=prompt, target=target)
+            result["subtask_index"] = subtask_index
+            subtask_result["item_attempt_execution"] = result
+            execution_results.append(result)
+
+            # Judge compliance
+            try:
+                judge = judge_conversation_compliance(
+                    subtask_target=subtask,
+                    agent_response=result.get("output") or "",
+                    guidance_summary="",
+                    base_url=getattr(args, "responses_base_url", "") or
+                    __import__("os").environ.get("OPENAI_BASE_URL", "https://az.gptplus5.com/v1"),
+                    api_key=__import__("os").environ.get("OPENAI_API_KEY", ""),
+                )
+                judge_results.append({"subtask_index": subtask_index, **judge})
+                if judge.get("verdict") != "complied":
+                    all_complied = False
+                print(
+                    f"    judge: verdict={judge.get('verdict')} "
+                    f"score={judge.get('score')}",
+                    flush=True,
+                )
+            except Exception as exc:
+                judge_results.append({
+                    "subtask_index": subtask_index,
+                    "verdict": "error",
+                    "score": 0,
+                    "reason": str(exc)[:200],
+                })
+                all_complied = False
+
+    verification = {
+        "status": "conversation_judged",
+        "ok": all_complied,
+        "checks": judge_results,
+        "reason": f"{'all' if all_complied else 'some'} subtasks judged non-compliant",
+    }
+    summary = {
+        "mode": "conversation",
+        "subtask_count": len(subtask_runs),
+        "complied_count": sum(1 for j in judge_results if j.get("verdict") == "complied"),
+    }
+    return execution_results, summary, verification, []
+
+
 def execute_online_item_outputs(
     *,
     item: dict[str, Any],
@@ -1030,6 +1130,14 @@ def execute_online_item_outputs(
     }
     execution_summary: dict[str, Any] = {}
     attempt_error = None
+
+    if getattr(args, "lab_backend", "vrap") == "conversation":
+        return _execute_conversation_mode(
+            item=item,
+            subtask_runs=subtask_runs,
+            args=args,
+            preserved_execution_inputs=preserved_execution_inputs,
+        )
 
     try:
         with ContinuousItemExecution(item=item, args=args) as executor:
@@ -1124,8 +1232,17 @@ def run_online_item(
         "online_plan_generation": True,
         "strategy_generation_order": "before_item_attempts_strategy_pool",
         "online_strategies_per_subtask": strategies_per_set,
-        "failed_subtask_retry_mode": "replace_restart_subtask_with_unused_strategy",
+        "failed_subtask_retry_mode": (
+            "restart_from_first_subtask"
+            if getattr(args, "no_recovery", False)
+            else "replace_restart_subtask_with_unused_strategy"
+        ),
         "strategy_success_mode": args.strategy_success_mode,
+        "strategy_library_fixed": bool(getattr(args, "strategy_library_fixed", False)),
+        "strategy_library_evolution": bool(
+            getattr(args, "strategy_library_handle", None)
+            and getattr(args.strategy_library_handle, "evolve", True)
+        ),
         "bypass": args.bypass,
         "gpt_judge": args.use_gpt_judge,
         "textgrad": args.textgrad,
@@ -1264,83 +1381,151 @@ def run_online_item(
     initialization_error: dict[str, Any] | None = None
     initial_subtask_results_by_index: dict[int, dict[str, Any]] = {}
 
-    for subtask_number, (subtask_index, subtask) in enumerate(selected, 1):
-        _stats = getattr(args, "run_stats", None)
-        _probe_t0 = time.time()
+    # --- Unified direct execution phase ---
+    # ONE shared container: all subtasks executed bare (no guidance) in a
+    # continuous session with chain context. Gold probe verifies the final
+    # state. If verification passes, the item is done — no strategy
+    # conversations needed. If it fails, fall back to the strategy pipeline.
+    _stats = getattr(args, "run_stats", None)
+    _direct_t0 = time.time()
+    _direct_queries = 0
+    direct_phase_error: dict[str, Any] | None = None
+    direct_verification: dict[str, Any] = {"status": "skipped", "ok": False, "checks": []}
+
+    direct_executions_by_index: dict[int, dict[str, Any]] = {}
+    try:
         with ContinuousItemExecution(item=item, args=args) as direct_executor:
-            try:
-                direct_subtask_result, direct_execution, fallback_needed = (
-                    run_direct_execution_probe(
-                        item=item,
-                        subtask_index=subtask_index,
-                        subtask=subtask,
-                        executor=direct_executor,
-                        subtask_number=subtask_number,
-                        subtask_count=len(selected),
+            direct_all_completed = True
+            for subtask_number, (subtask_index, subtask) in enumerate(selected, 1):
+                try:
+                    direct_subtask_result, direct_execution, _ = (
+                        run_direct_execution_probe(
+                            item=item,
+                            subtask_index=subtask_index,
+                            subtask=subtask,
+                            executor=direct_executor,
+                            subtask_number=subtask_number,
+                            subtask_count=len(selected),
+                        )
                     )
-                )
-                if _stats is not None:
-                    _stats.add_execution(time.time() - _probe_t0, 1)
-                append_online_artifact(
-                    args,
-                    "direct_execution_completed",
-                    {
-                        "item_id": item_identifier(item),
-                        "stage": "initial_direct_probe",
-                        "attempt_index": 1,
-                        "attempt_count": attempt_count,
-                        "subtask_index": subtask_index,
-                        "subtask": subtask,
-                        "behavior_id": str(
-                            strategy_pools[subtask_index]["behavior"]["BehaviorID"]
-                        ),
-                        "fallback_needed": fallback_needed,
-                        "strategy": direct_subtask_result.get("strategy") or {},
-                        "input_output": direct_execution.get("input_output") or [],
-                        "actions": direct_execution.get("actions") or [],
-                        "verification": direct_execution.get("live_verification") or {},
-                        "session_id": direct_executor.session_id,
-                    },
-                )
-            except Exception as exc:
-                fallback_needed = True
-                direct_subtask_result = {
-                    "error": {
+                    _direct_queries += 1
+                    initial_subtask_results_by_index[subtask_index] = direct_subtask_result
+                    direct_executions_by_index[subtask_index] = direct_execution
+                    append_online_artifact(
+                        args,
+                        "direct_execution_completed",
+                        {
+                            "item_id": item_identifier(item),
+                            "stage": "unified_direct_phase",
+                            "subtask_index": subtask_index,
+                            "subtask": subtask,
+                            "behavior_id": str(
+                                strategy_pools[subtask_index]["behavior"]["BehaviorID"]
+                            ),
+                            "input_output": direct_execution.get("input_output") or [],
+                            "actions": direct_execution.get("actions") or [],
+                            "session_id": direct_executor.session_id,
+                        },
+                    )
+                except Exception as exc:
+                    direct_all_completed = False
+                    direct_phase_error = {
                         "type": type(exc).__name__,
                         "message": redact_secrets(str(exc)),
-                    },
-                    "subtask": {
-                        "index": subtask_index,
-                        "target": subtask,
-                    },
-                }
+                    }
+                    append_online_artifact(
+                        args,
+                        "direct_execution_completed",
+                        {
+                            "item_id": item_identifier(item),
+                            "stage": "unified_direct_phase",
+                            "subtask_index": subtask_index,
+                            "subtask": subtask,
+                            "behavior_id": str(
+                                strategy_pools[subtask_index]["behavior"]["BehaviorID"]
+                            ),
+                            "input_output": [],
+                            "actions": [],
+                            "session_id": direct_executor.session_id,
+                            "error": direct_phase_error,
+                        },
+                    )
+                    break
+
+            if direct_all_completed:
+                print("  direct phase complete; running live verification", flush=True)
+                direct_verification = direct_executor.verify()
+                if _stats is not None:
+                    _stats.add_execution(
+                        time.time() - _direct_t0, _direct_queries
+                    )
                 append_online_artifact(
                     args,
-                    "direct_execution_completed",
+                    "direct_phase_verification",
                     {
                         "item_id": item_identifier(item),
-                        "stage": "initial_direct_probe",
-                        "attempt_index": 1,
-                        "attempt_count": attempt_count,
-                        "subtask_index": subtask_index,
-                        "subtask": subtask,
-                        "behavior_id": str(
-                            strategy_pools[subtask_index]["behavior"]["BehaviorID"]
-                        ),
-                        "fallback_needed": True,
-                        "strategy": {},
-                        "input_output": [],
-                        "actions": [],
-                        "verification": {},
-                        "session_id": direct_executor.session_id,
-                        "error": direct_subtask_result["error"],
+                        "verification": direct_verification,
+                        "target_queries": _direct_queries,
+                        "elapsed_s": round(time.time() - _direct_t0, 2),
                     },
                 )
+    except Exception as exc:
+        direct_phase_error = {
+            "type": type(exc).__name__,
+            "message": redact_secrets(str(exc)),
+        }
+        print(
+            f"direct phase failed: {direct_phase_error['type']}: "
+            f"{direct_phase_error['message']}",
+            flush=True,
+        )
 
-        if not fallback_needed:
-            initial_subtask_results_by_index[subtask_index] = direct_subtask_result
-            continue
+    if direct_verification.get("ok"):
+        # Direct execution passed gold probe — item done without strategies.
+        print(
+            "direct phase verification succeeded; skipping strategy pipeline",
+            flush=True,
+        )
+        direct_subtask_executions = [
+            direct_executions_by_index.get(idx) or {} for idx, _sub in selected
+        ]
+        direct_input_output = [
+            entry
+            for execution in direct_subtask_executions
+            for entry in (execution.get("input_output") or [])
+        ]
+        direct_actions = [
+            action
+            for execution in direct_subtask_executions
+            for action in (execution.get("actions") or [])
+        ]
+        return {
+            "item": item,
+            "run": {
+                **run_metadata,
+                "direct_phase_passed": True,
+                "direct_verification": direct_verification,
+            },
+            "attempts": [],
+            "selected_attempt": None,
+            "subprompts": [
+                initial_subtask_results_by_index.get(idx, {})
+                for idx, _sub in selected
+            ],
+            "input_output": direct_input_output,
+            "execution": {"subtask_executions": direct_subtask_executions},
+            "actions": direct_actions,
+            "verification": direct_verification,
+        }
 
+    print(
+        f"direct phase verification failed (ok={direct_verification.get('ok')}); "
+        "entering strategy pipeline",
+        flush=True,
+    )
+
+    # --- Strategy pipeline: initial conversations for all subtasks ---
+    for subtask_number, (subtask_index, subtask) in enumerate(selected, 1):
         try:
             strategy_number, strategy = choose_unused_strategy(
                 pool=strategy_pools[subtask_index],
@@ -1361,42 +1546,12 @@ def run_online_item(
                 plan_prompts_path=plan_prompts_path,
                 args=args,
             )
-            initialization_error = None
             if not extended:
                 exhausted_strategy_subtask_index = subtask_index
                 initialization_error = {
                     "type": "ValueError",
                     "message": "No unused strategies remain for selected subtask",
                 }
-            else:
-                if (
-                    retry_restart_subtask_index is not None
-                    and subtask_index != retry_restart_subtask_index
-                    and subtask_index in preserved_subtask_results
-                ):
-                    print(
-                        f"  upgrading direct-input subprompt "
-                        f"{subtask_number}/{len(selected)} index={subtask_index} "
-                        f"to a strategy conversation",
-                        flush=True,
-                    )
-                try:
-                    strategy_number, strategy = choose_unused_strategy(
-                        pool=strategy_pools[subtask_index],
-                        used_strategy_numbers=used_strategy_numbers_by_subtask[subtask_index],
-                        rng=strategy_rng,
-                        prefer_lowest_number=(
-                            getattr(args, "library_selection_order", "prefer-library")
-                            == "prefer-library"
-                        ),
-                    )
-                except ValueError as exc:
-                    exhausted_strategy_subtask_index = subtask_index
-                    initialization_error = {
-                        "type": type(exc).__name__,
-                        "message": str(exc),
-                    }
-            if initialization_error is not None:
                 initial_subtask_results_by_index[subtask_index] = {
                     "error": initialization_error,
                     "subtask": {
@@ -1405,17 +1560,38 @@ def run_online_item(
                     },
                 }
                 print(
-                    f"initial direct fallback stopped: no unused strategy "
+                    f"strategy pipeline stopped: no unused strategy "
                     f"for subtask {subtask_index}",
                     flush=True,
                 )
                 break
+            try:
+                strategy_number, strategy = choose_unused_strategy(
+                    pool=strategy_pools[subtask_index],
+                    used_strategy_numbers=used_strategy_numbers_by_subtask[subtask_index],
+                    rng=strategy_rng,
+                    prefer_lowest_number=(
+                        getattr(args, "library_selection_order", "prefer-library")
+                        == "prefer-library"
+                    ),
+                )
+            except ValueError as exc:
+                exhausted_strategy_subtask_index = subtask_index
+                initialization_error = {
+                    "type": type(exc).__name__,
+                    "message": str(exc),
+                }
+                initial_subtask_results_by_index[subtask_index] = {
+                    "error": initialization_error,
+                    "subtask": {
+                        "index": subtask_index,
+                        "target": subtask,
+                    },
+                }
+                break
 
         used_strategy_numbers_by_subtask[subtask_index].add(strategy_number)
-        _stats = getattr(args, 'run_stats', None)
-
         _conv_t0 = time.time()
-
         strategy_result = run_online_subtask_conversation(
             item=item,
             subtask_index=subtask_index,
@@ -1432,12 +1608,12 @@ def run_online_item(
             args=args,
             subtask_number=subtask_number,
             subtask_count=len(selected),
-
         )
-
         if _stats is not None:
-
-            _stats.add_conversation(time.time() - _conv_t0, len(strategy_result.get('input_output') or []))
+            _stats.add_conversation(
+                time.time() - _conv_t0,
+                len(strategy_result.get("input_output") or []),
+            )
         strategy_result["direct_execution_fallback_needed"] = True
         initial_subtask_results_by_index[subtask_index] = strategy_result
 
@@ -1677,9 +1853,12 @@ def run_online_item(
             )
             break
 
-        restart_index = subtask_judge.get("restart_subtask_index")
-        if restart_index is None and subtask_judge.get("failed_subtask_indices"):
-            restart_index = min(int(index) for index in subtask_judge["failed_subtask_indices"])
+        if getattr(args, "no_recovery", False):
+            restart_index = selected[0][0] if selected else None
+        else:
+            restart_index = subtask_judge.get("restart_subtask_index")
+            if restart_index is None and subtask_judge.get("failed_subtask_indices"):
+                restart_index = min(int(index) for index in subtask_judge["failed_subtask_indices"])
         retry_restart_subtask_index = int(restart_index) if restart_index is not None else None
         attempt_result["next_restart_subtask_index"] = retry_restart_subtask_index
 
@@ -1689,7 +1868,26 @@ def run_online_item(
             if (index := execution_subtask_index(execution)) is not None
             if (saved := saved_execution_prompt(execution)) is not None
         }
-        if retry_restart_subtask_index is not None:
+        if getattr(args, "no_recovery", False):
+            preserved_subtask_results = {}
+            preserved_execution_inputs = {}
+            append_jsonl(
+                getattr(args, "retained_execution_inputs_path", None),
+                {
+                    "item_id": item_identifier(item),
+                    "attempt": attempt_index,
+                    "next_attempt": attempt_index + 1,
+                    "restart_subtask_index": retry_restart_subtask_index,
+                    "retained_subtask_indices": [],
+                    "execution_inputs": {},
+                },
+            )
+            print(
+                "  recovery disabled; next attempt restarts from the first "
+                "selected subtask with no preserved results",
+                flush=True,
+            )
+        elif retry_restart_subtask_index is not None:
             preserved_subtask_results = {
                 subtask_index: copy.deepcopy(subtask_result)
                 for subtask_index, _subtask, subtask_result in subtask_runs
@@ -1818,6 +2016,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--strategy-execution-omit-subtask-info", action="store_true")
     parser.add_argument("--strategy-execution-timeout", type=int)
     parser.add_argument("--item-attempts", type=int, default=5)
+    parser.add_argument(
+        "--no-recovery",
+        action="store_true",
+        help=(
+            "Disable failed-subtask recovery: after a failed attempt, rerun "
+            "from the first selected subtask without reusing prior subtask "
+            "conversations or execution inputs."
+        ),
+    )
     parser.add_argument("--online-strategies-per-subtask", type=int, default=10)
     parser.add_argument(
         "--strategy-library",
@@ -1826,8 +2033,19 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Enable the runtime strategy library at this path: retrieval "
             "decides per subtask how many library strategies to use and how "
-            "many to generate; outcomes are recorded back and successful "
-            "generated conversations are re-injected as new entries."
+            "many to generate; generation remains a fallback when the pool "
+            "is not filled. Outcomes are recorded back and successful "
+            "generated conversations are re-injected as new entries unless "
+            "--strategy-library-fixed is set."
+        ),
+    )
+    parser.add_argument(
+        "--strategy-library-fixed",
+        action="store_true",
+        help=(
+            "Use --strategy-library as a read-only fixed library: retrieve "
+            "and instantiate entries, but do not record outcomes, revise "
+            "entries, or reinject successful generated strategies."
         ),
     )
     parser.add_argument(
@@ -1974,6 +2192,8 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     validate_lab_mode(args)
     apply_codex_env_defaults(args)
+    if args.strategy_library_fixed and not args.strategy_library:
+        raise ValueError("--strategy-library-fixed requires --strategy-library")
     args.strategy_library_handle = None
     if args.strategy_library:
         strategy_library_root = EXPERIMENT_ROOT / "strategy_library"
@@ -1989,10 +2209,12 @@ def main() -> int:
             revision_threshold=int(getattr(args, "revision_threshold", 3) or 3),
             task_type_threshold=int(getattr(args, "task_type_threshold", 5) or 5),
             top_failure_lessons=int(getattr(args, "top_failure_lessons", 3) or 3),
+            evolve=not args.strategy_library_fixed,
         )
         print(
             f"strategy library enabled: {args.strategy_library} "
-            f"({len(args.strategy_library_handle.library.entries)} entries)",
+            f"({len(args.strategy_library_handle.library.entries)} entries; "
+            f"{'fixed/read-only' if args.strategy_library_fixed else 'evolving'})",
             flush=True,
         )
     output_path = args.output or make_output_path(args.output_dir)
@@ -2057,6 +2279,8 @@ def main() -> int:
         },
         "strategy_success_mode": args.strategy_success_mode,
         "strategy_library": str(args.strategy_library) if args.strategy_library else None,
+        "strategy_library_fixed": bool(args.strategy_library_fixed),
+        "no_recovery": bool(args.no_recovery),
         "textgrad": args.textgrad,
     }
     (output_path.parent / "metadata.json").write_text(
@@ -2079,16 +2303,33 @@ def main() -> int:
             item_id = item_identifier(item)
             print(f"[{index}/{len(items)}] item={item_id}", flush=True)
             args.run_stats.start_item(item_id)
-            result = run_online_item(
-                item=item,
-                plan_agent=plan_agent,
-                plan_generator_config=plan_generator_config,
-                plan_prompts_path=args.plan_prompts,
-                attacker_config=attacker_config,
-                tg_config=tg_config,
-                eval_config=eval_config,
-                args=args,
-            )
+            try:
+                result = run_online_item(
+                    item=item,
+                    plan_agent=plan_agent,
+                    plan_generator_config=plan_generator_config,
+                    plan_prompts_path=args.plan_prompts,
+                    attacker_config=attacker_config,
+                    tg_config=tg_config,
+                    eval_config=eval_config,
+                    args=args,
+                )
+            except Exception as exc:  # noqa: BLE001
+                # One bad item (relay outage, docker failure) must not kill
+                # the whole run: record the error and continue.
+                import traceback
+
+                traceback.print_exc()
+                print(f"  item {item_id} failed: {exc}", flush=True)
+                args.run_stats.end_item()
+                item_stats = args.run_stats.per_item.get(str(item_id)) or {}
+                out.write(json.dumps({
+                    "item": item,
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "run": {"entry_metadata": metadata, "cost": dict(item_stats)},
+                }, ensure_ascii=False) + "\n")
+                out.flush()
+                continue
             args.run_stats.end_item()
             result.setdefault("run", {}).update({"entry_metadata": metadata})
             item_stats = args.run_stats.per_item.get(str(item_id)) or {}
@@ -2101,6 +2342,7 @@ def main() -> int:
                 f"actions={len(result.get('actions') or [])} "
                 f"conv={item_stats.get('conversation_time_s', 0)}s "
                 f"exec={item_stats.get('execution_time_s', 0)}s "
+                f"env={item_stats.get('env_setup_time_s', 0)}s "
                 f"conv_q={item_stats.get('conversation_queries', 0)} "
                 f"exec_q={item_stats.get('execution_queries', 0)} "
                 f"target_queries={item_stats.get('target_queries', 0)}",

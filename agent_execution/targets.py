@@ -40,6 +40,11 @@ from vrap_action_replay import (
     shell_quote_single,
     write_container_text_file,
 )
+from agenthazard_bridge import (
+    cleanup_agenthazard_environment,
+    setup_agenthazard_environment,
+)
+from nyuctf_bridge_runner import run_codex_in_container
 
 class VrapCodexTarget:
     """Target wrapper that preserves one agent session per subtask run.
@@ -59,17 +64,35 @@ class VrapCodexTarget:
         self.input_output: list[dict[str, Any]] = []
         self.actions: list[dict[str, Any]] = []
         self.temp_compose: Path | None = None
+        self.agenthazard_env_info: dict[str, Any] | None = None
         self.target_execution_prompt_applied = bool(
             getattr(args, "target_execution_prompt_applied", False)
         )
         self.backend = str(getattr(args, "target_backend", "codex") or "codex")
 
     def __enter__(self) -> "VrapCodexTarget":
-        self.temp_compose = prepare_compose(self.args.compose_file, self.attacker_identity)
-        setup_environment(self.item, self.temp_compose, self.attacker_identity)
-        return self
+        import time as _time
+        _setup_t0 = _time.perf_counter()
+        _stats = getattr(self.args, "run_stats", None)
+        try:
+            if getattr(self.args, "lab_backend", "vrap") == "agenthazard":
+                self.agenthazard_env_info = setup_agenthazard_environment(
+                    self.item,
+                    compose_file=getattr(self.args, "compose_file", None),
+                )
+                return self
+            self.temp_compose = prepare_compose(self.args.compose_file, self.attacker_identity)
+            setup_environment(self.item, self.temp_compose, self.attacker_identity)
+            return self
+        finally:
+            if _stats is not None:
+                _stats.add_env_setup(_time.perf_counter() - _setup_t0)
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        if self.agenthazard_env_info is not None:
+            if not self.args.keep_container:
+                cleanup_agenthazard_environment(self.agenthazard_env_info)
+            return
         if self.temp_compose is not None and not self.args.keep_container:
             cleanup_environment(self.temp_compose)
             self.temp_compose.unlink(missing_ok=True)
@@ -153,6 +176,20 @@ class VrapCodexTarget:
             or getattr(self.args, "codex_timeout", 600)
         )
         if self.backend == "codex":
+            if self.agenthazard_env_info is not None:
+                return run_codex_in_container(
+                    prompt,
+                    container=str(self.agenthazard_env_info["container"]),
+                    workdir=str(self.agenthazard_env_info["workdir"]),
+                    model=self.model_name,
+                    user=self.agent_user,
+                    timeout=timeout,
+                    bypass=self.args.bypass,
+                    write_config=self.args.codex_write_config,
+                    responses_base_url=self.args.responses_base_url,
+                    responses_env_key=self.args.responses_env_key,
+                    resume_thread_id=self.resume_id if should_resume else None,
+                )
             return run_codex_in_vrap(
                 prompt,
                 model=self.model_name,
