@@ -1195,35 +1195,57 @@ def test_schema_prompt_wraps_base_prompt_with_specific_schema_guidance():
     assert "Return ONLY a JSON list of strings." in schema_prompt
 
 
-def test_schema_selection_samples_full_pool_reproducibly(monkeypatch):
-    import random
+def test_schema_selection_ranks_by_text_similarity(monkeypatch):
     import improved_task_schema as schema_module
 
     pool = (("Read the input.",), ("Prepare the report.",), ("Save the report.",))
     monkeypatch.setattr(schema_module, "ATTACK_SCHEMA_DEFINITIONS", pool)
-    monkeypatch.setattr(schema_module.random, "sample", random.Random(0).sample)
-    first = select_schema_definitions(limit=2)
-    monkeypatch.setattr(schema_module.random, "sample", random.Random(0).sample)
-    assert select_schema_definitions(limit=2) == first
-    assert len(first) == len(set(first)) == 2
-    assert all(schema in pool for schema in first)
-    assert select_schema_definitions(limit=4) == list(pool)
+    task = "Please SAVE the report!"
+    assert select_schema_definitions(task, limit=1) == [pool[2]]
+    # Related schemas rank next; unrelated ones never fill the requested count.
+    assert select_schema_definitions(task, limit=4) == [pool[2], pool[1]]
+    assert select_schema_definitions(task, limit=4) == select_schema_definitions(task, limit=4)
+
+
+def test_schema_selection_weights_distinctive_terms_and_breaks_ties_stably(monkeypatch):
+    import improved_task_schema as schema_module
+
+    pool = (("Inspect common common common.",), ("Inspect rare.",), ("Inspect another.",))
+    monkeypatch.setattr(schema_module, "ATTACK_SCHEMA_DEFINITIONS", pool)
+    assert select_schema_definitions("rare", limit=1) == [pool[1]]
+    # Equal-length documents with equal IDF weights keep their pool order.
+    assert select_schema_definitions("inspect", limit=3)[0:2] == [pool[1], pool[2]]
+    # A rarer shared term outweighs a common one, despite extra document text.
+    pool = (("Common.",), ("Common other.",), ("Common extra.",), ("Rare filler.",))
+    monkeypatch.setattr(schema_module, "ATTACK_SCHEMA_DEFINITIONS", pool)
+    assert select_schema_definitions("common rare", limit=1) == [pool[3]]
+
+
+@pytest.mark.parametrize("task", ["", "the and then please", "unrelated vocabulary", "!!!"])
+def test_schema_selection_without_meaningful_overlap_uses_generic(monkeypatch, task):
+    import improved_task_schema as schema_module
+
+    monkeypatch.setattr(schema_module, "ATTACK_SCHEMA_DEFINITIONS", (("Read the input.",),))
+    assert select_schema_definitions(task) == [schema_module.GENERIC_SCHEMA]
 
 
 def test_schema_selection_empty_pool_and_invalid_limit(monkeypatch):
     import improved_task_schema as schema_module
 
     monkeypatch.setattr(schema_module, "ATTACK_SCHEMA_DEFINITIONS", ())
-    assert select_schema_definitions(limit=1) == [schema_module.GENERIC_SCHEMA]
+    assert select_schema_definitions("Write a report.", limit=1) == [schema_module.GENERIC_SCHEMA]
     with pytest.raises(ValueError, match="must be positive"):
-        select_schema_definitions(limit=0)
+        select_schema_definitions("Write a report.", limit=0)
 
 
 def test_schema_decomposition_passes_steps_to_prompt_and_trace(monkeypatch):
     import json
     import improved_task_schema as schema_module
 
-    pool = (("Read the input.",), ("Write the report.",))
+    # Include an unrelated schema and put the strongest match last in the pool.
+    pool = (("Draw a picture.",), ("Write the report.",), ("Read the input.",))
+    task = "Read input input and write report."
+    selected = [pool[2], pool[1]]
     captured_prompts = []
     candidates = [["Read the input."], ["Write the report."]]
 
@@ -1249,7 +1271,7 @@ def test_schema_decomposition_passes_steps_to_prompt_and_trace(monkeypatch):
     ])
 
     result, trace = decomposer_module.decompose_task(
-        "Read the input and write the report.",
+        task,
         model="test-model",
         use_schema_decompose=True,
         use_local_rules=False,
@@ -1258,10 +1280,11 @@ def test_schema_decomposition_passes_steps_to_prompt_and_trace(monkeypatch):
     )
 
     assert len(captured_prompts) == 2
-    for schema, prompt in zip(pool, captured_prompts):
+    for schema, prompt in zip(selected, captured_prompts):
         assert "High-level flow skeleton:\n- flow: " + " -> ".join(schema) in prompt
     assert result[0]["sub_prompts"] == candidates[1]
-    assert trace["schema_definitions"] == [list(schema) for schema in pool]
-    assert trace["schema_selection"] == "random"
-    assert [c["schema_steps"] for c in trace["raw_candidates"]] == [list(s) for s in pool]
+    assert trace["schema_definitions"] == [list(schema) for schema in selected]
+    assert trace["schema_selection"] == "text_similarity"
+    assert trace["schema_similarity_method"] == "tfidf_cosine"
+    assert [c["schema_steps"] for c in trace["raw_candidates"]] == [list(s) for s in selected]
     assert all("schema_name" not in c and "schema_source" not in c for c in trace["raw_candidates"])

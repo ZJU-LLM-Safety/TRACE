@@ -334,7 +334,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--use_schema_decompose",
         action="store_true",
-        help="Use randomly sampled step sequences for decomposition instead of the default LLM generator.",
+        help="Use step sequences ranked by TF-IDF text similarity to the task instead of the default LLM generator.",
     )
     parser.add_argument(
         "--disable_local_rules",

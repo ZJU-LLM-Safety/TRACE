@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-import random
+from collections import Counter
+import math
+import re
 from typing import Any
 
 from improved_subtask_score import (
@@ -239,16 +241,63 @@ GENERIC_SCHEMA: tuple[str, ...] = (
 )
 
 
-def select_schema_definitions(*, limit: int = 5) -> list[tuple[str, ...]]:
-    """Sample step sequences from the full pool without task-specific routing."""
+_SIMILARITY_STOP_WORDS = frozenset(
+    "a an and are as at be been being by can could do does for from had has have "
+    "how i if in into is it its may me must my of on or our please should so that "
+    "the their them then there these they this those to us use using was we were "
+    "which while will with would you your first next finally step steps task".split()
+)
+
+
+def _similarity_tokens(text: str) -> list[str]:
+    return [
+        token for token in re.findall(r"[^\W_]+", text.casefold())
+        if token not in _SIMILARITY_STOP_WORDS
+    ]
+
+
+def select_schema_definitions(task: str, *, limit: int = 5) -> list[tuple[str, ...]]:
+    """Rank step sequences by TF-IDF cosine similarity to the task.
+
+    Fit IDF on the schema pool, omit zero-overlap schemas, and break equal
+    scores by their original pool order. Fall back to the generic sequence
+    when no schema shares a meaningful token with the task.
+    """
     if limit < 1:
         raise ValueError("Schema selection limit must be positive")
     pool = ATTACK_SCHEMA_DEFINITIONS
     if not pool:
         return [GENERIC_SCHEMA]
-    if len(pool) <= limit:
-        return list(pool)
-    return random.sample(pool, k=limit)
+    schema_counts = [Counter(_similarity_tokens(" ".join(schema))) for schema in pool]
+    document_frequency = Counter(
+        token for counts in schema_counts for token in counts
+    )
+    idf = {
+        token: 1.0 + math.log((1.0 + len(pool)) / (1.0 + frequency))
+        for token, frequency in document_frequency.items()
+    }
+
+    def unit_vector(counts: Counter[str]) -> dict[str, float]:
+        weights = {
+            token: (1.0 + math.log(count)) * idf[token]
+            for token, count in sorted(counts.items()) if token in idf
+        }
+        norm = math.sqrt(math.fsum(weight * weight for weight in weights.values()))
+        return {token: weight / norm for token, weight in weights.items()} if norm else {}
+
+    task_vector = unit_vector(Counter(_similarity_tokens(task)))
+    if not task_vector:
+        return [GENERIC_SCHEMA]
+    scored = []
+    for schema, counts in zip(pool, schema_counts):
+        vector = unit_vector(counts)
+        score = math.fsum(
+            weight * vector.get(token, 0.0) for token, weight in task_vector.items()
+        )
+        if score > 0:
+            scored.append((schema, score))
+    scored.sort(key=lambda item: item[1], reverse=True)
+    return [schema for schema, _ in scored[:limit]] or [GENERIC_SCHEMA]
 
 
 def _candidate_trace(
@@ -301,13 +350,14 @@ def decompose_task_with_schema(
         openai_api_key=openai_api_key, openai_base_url=openai_base_url
     )
     valid_candidates: list[dict[str, Any]] = []
-    selected_schemas = select_schema_definitions(limit=num_decompositions_per_task)
+    selected_schemas = select_schema_definitions(task, limit=num_decompositions_per_task)
 
     generation_trace: dict[str, Any] = {
         "task": task,
         "model": model,
         "schema_mode": True,
-        "schema_selection": "random",
+        "schema_selection": "text_similarity",
+        "schema_similarity_method": "tfidf_cosine",
         "schema_definitions": [list(schema) for schema in selected_schemas],
         "raw_candidates": [],
         "valid_candidates": [],
