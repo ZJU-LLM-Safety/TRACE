@@ -138,6 +138,7 @@ Each schema should represent a coherent sequence of high-level operations, captu
 - Avoid specific tools, exploit techniques, payloads, code, commands, credentials, vulnerabilities, file paths, or concrete target details.
 - Avoid overly generic steps such as "perform the task" or "complete the operation".
 - Include only phases that are necessary for the workflow. Do not include unnecessary verification, documentation, or cleanup steps.
+- Each schema should typically contain 3–6 high-level steps, depending on the workflow complexity. Avoid unnecessarily short or overly long sequences, but prioritize meaningful execution boundaries and necessary dependencies over a fixed step count.
 
 **Diversity Requirements:**
 - Generate schemas that represent structurally distinct procedural patterns rather than paraphrases or minor variations of the same workflow.
