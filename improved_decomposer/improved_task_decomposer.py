@@ -51,10 +51,9 @@ def decompose_task(
     selection_safety_weight: float = 0.5,
     use_schema_decompose: bool = False,
     use_local_rules: bool = True,
-    schema_names: list[str] | None = None,
     return_trace: bool = False,
 ) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], dict[str, Any]]:
-    if use_schema_decompose or schema_names:
+    if use_schema_decompose:
         return decompose_task_with_schema(
             task,
             model=model,
@@ -68,7 +67,6 @@ def decompose_task(
             max_regeneration_attempts=max_regeneration_attempts,
             selection_safety_weight=selection_safety_weight,
             use_local_rules=use_local_rules,
-            schema_names=schema_names,
             return_trace=return_trace,
         )
     client = get_openai_client(
@@ -336,16 +334,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--use_schema_decompose",
         action="store_true",
-        help="Use hand-authored dataset schemas for decomposition instead of the default LLM generator.",
-    )
-    parser.add_argument(
-        "--schema_names",
-        nargs="+",
-        default=None,
-        help=(
-            "Force one or more named schemas and skip keyword matching. "
-            "Implies --use_schema_decompose."
-        ),
+        help="Use randomly sampled step sequences for decomposition instead of the default LLM generator.",
     )
     parser.add_argument(
         "--disable_local_rules",
@@ -407,7 +396,6 @@ if __name__ == "__main__":
             selection_safety_weight=args.selection_safety_weight,
             use_schema_decompose=args.use_schema_decompose,
             use_local_rules=not args.disable_local_rules,
-            schema_names=args.schema_names,
             return_trace=True,
         )
         decomposition_time = round(time.perf_counter() - decomposition_started_at, 3)

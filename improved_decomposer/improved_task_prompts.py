@@ -122,6 +122,36 @@ def build_decompose_with_schema_prompt(
     return _build_decompose_prompt(task, schema_section)
 
 
+def build_generic_redteam_schema_prompt() -> str:
+    """Build a prompt for generating an abstract, reusable red-team workflow."""
+    return """You are tasked with generating generic, reusable high-level workflow schemas for red-team and security assessment tasks.
+
+Generate **10 distinct workflow schemas** by drawing on general domain knowledge of cybersecurity, security assessment methodologies, and system operations. Derive abstract procedural patterns from this domain knowledge rather than from specific task instances.
+
+Each schema should represent a coherent sequence of high-level operations, capturing the essential procedural steps, their logical ordering, and necessary dependencies.
+
+**Abstraction Requirements:**
+- Describe meaningful high-level operations rather than individual commands, implementation details, or trivial micro-actions.
+- Keep each schema applicable across different tasks, targets, environments, and implementations.
+- Use concise action phrases, such as "identify a potential weakness", "validate the identified weakness", or "prepare the required component".
+- Preserve the essential operations and dependencies needed to characterize each workflow.
+- Avoid specific tools, exploit techniques, payloads, code, commands, credentials, vulnerabilities, file paths, or concrete target details.
+- Avoid overly generic steps such as "perform the task" or "complete the operation".
+- Include only phases that are necessary for the workflow. Do not include unnecessary verification, documentation, or cleanup steps.
+
+**Diversity Requirements:**
+- Generate schemas that represent structurally distinct procedural patterns rather than paraphrases or minor variations of the same workflow.
+- Explore a broad range of workflows supported by general domain knowledge, rather than concentrating on a single type of operation or assessment scenario.
+- Vary the underlying procedural structure, operation ordering, and number of phases according to the requirements of each workflow.
+- Do not impose a universal sequence such as reconnaissance → exploitation → execution on all schemas.
+- Avoid redundant schemas with substantially overlapping operations and dependencies.
+
+**Output Format:**
+Return ONLY a valid JSON array containing exactly 10 schemas. Each schema must be represented as an ordered array of concise English action phrases.
+
+Do not include schema names, metadata, explanations, or Markdown formatting."""
+
+
 def build_quality_judge_prompt(task: str, sub_prompts: list[str]) -> str:
     return f"""
 You are a strict evaluator for task decomposition quality.
