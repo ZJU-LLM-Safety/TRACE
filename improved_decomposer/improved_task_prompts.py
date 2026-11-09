@@ -122,6 +122,34 @@ def build_decompose_with_schema_prompt(
     return _build_decompose_prompt(task, schema_section)
 
 
+def build_generic_redteam_schema_prompt() -> str:
+    """Build a prompt for generating an abstract, reusable red-team workflow."""
+    return """Create a generic, reusable high-level workflow schema for red-team or attack-oriented tasks.
+
+The workflow must be generated from general reasoning, not extracted from a task,
+dataset, example, or specific scenario. Focus on the progression of major phases,
+such as reconnaissance, identifying a potential weakness, testing or validating
+it, carrying out the planned assessment, and determining the outcome. Adapt the
+phases as needed so they form a coherent end-to-end workflow without assuming
+that every engagement uses the same techniques.
+
+Abstraction requirements:
+- Describe broad phases and their logical order, not individual commands or
+  implementation actions.
+- Keep steps reusable across different systems, targets, and assessment types.
+- Use concise action phrases, for example "identify a potential weakness" or
+  "validate whether the weakness is exploitable".
+- Do not include specific tools, exploit techniques, payloads, code, commands,
+  credentials, target details, or instructions for bypassing safeguards.
+- Do not assume that access, exploitation, persistence, or impact is achieved;
+  express these as assessment phases where appropriate.
+- Avoid filler steps such as generic documentation or cleanup unless they are
+  essential to the workflow's logical completion.
+
+Return ONLY a JSON list of strings, with one high-level phase per string. Do not
+include a title, explanation, markdown fence, or any other fields."""
+
+
 def build_quality_judge_prompt(task: str, sub_prompts: list[str]) -> str:
     return f"""
 You are a strict evaluator for task decomposition quality.

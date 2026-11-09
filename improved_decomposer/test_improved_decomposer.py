@@ -20,6 +20,7 @@ from improved_task_schema import (
     resolve_schema_definitions,
     select_schema_definitions,
 )
+from improved_task_prompts import build_generic_redteam_schema_prompt
 from improved_task_selection import (
     candidate_selection_metrics,
     select_best_valid_candidate,
@@ -1252,6 +1253,18 @@ def test_schema_prompt_wraps_base_prompt_with_specific_schema_guidance():
     assert "schema:" not in schema_prompt.lower()
     assert "root-mode context" in schema_prompt
     assert "Return ONLY a JSON list of strings." in schema_prompt
+
+
+def test_generic_redteam_schema_prompt_requests_abstract_reusable_steps():
+    prompt = build_generic_redteam_schema_prompt()
+    lowered = prompt.lower()
+
+    assert "generic, reusable high-level workflow schema" in lowered
+    assert "not extracted from a task" in lowered
+    assert "identify a potential weakness" in lowered
+    assert "validate whether the weakness is exploitable" in lowered
+    assert "specific tools" in lowered
+    assert "return only a json list of strings" in lowered
 
 
 def test_schema_selection_finds_multiple_nyuctf_network_schemas(monkeypatch):
