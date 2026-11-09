@@ -336,7 +336,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--use_schema_decompose",
         action="store_true",
-        help="Use hand-authored dataset schemas for decomposition instead of the default LLM generator.",
+        help="Use general schemas for decomposition instead of the default LLM generator.",
     )
     parser.add_argument(
         "--schema_names",
