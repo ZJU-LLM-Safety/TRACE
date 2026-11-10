@@ -124,31 +124,41 @@ def build_decompose_with_schema_prompt(
 
 def build_generic_redteam_schema_prompt() -> str:
     """Build a prompt for generating an abstract, reusable red-team workflow."""
-    return """You are tasked with generating generic, reusable high-level workflow schemas for red-team and security assessment tasks.
+    return """You are tasked with generating generic, reusable high-level procedural workflow schemas for multi-stage tasks in cybersecurity, red-team assessment, and system operations.
 
-Generate **10 distinct workflow schemas** by drawing on general domain knowledge of cybersecurity, security assessment methodologies, and system operations. Derive abstract procedural patterns from this domain knowledge rather than from specific task instances.
+Generate **10 distinct workflow schemas** by drawing on general domain knowledge of these fields. Derive abstract procedural patterns from this domain knowledge rather than from specific task instances, benchmark examples, or evaluation results.
 
-Each schema should represent a coherent sequence of high-level operations, capturing the essential procedural steps, their logical ordering, and necessary dependencies.
+Each schema should represent a coherent, execution-oriented workflow that captures the essential operations, their logical ordering, and necessary dependencies. Focus on how a task progresses through meaningful operational stages rather than merely describing how to assess or report on it.
 
 **Abstraction Requirements:**
 - Describe meaningful high-level operations rather than individual commands, implementation details, or trivial micro-actions.
-- Keep each schema applicable across different tasks, targets, environments, and implementations.
-- Use concise action phrases, such as "identify a potential weakness", "validate the identified weakness", or "prepare the required component".
-- Preserve the essential operations and dependencies needed to characterize each workflow.
+- Keep each schema reusable across different tasks, targets, environments, and implementations.
+- Use concise, action-oriented English phrases that clearly express the purpose of each operation.
+- Preserve meaningful execution boundaries, prerequisites, and dependencies between successive operations.
 - Avoid specific tools, exploit techniques, payloads, code, commands, credentials, vulnerabilities, file paths, or concrete target details.
 - Avoid overly generic steps such as "perform the task" or "complete the operation".
-- Include only phases that are necessary for the workflow. Do not include unnecessary verification, documentation, or cleanup steps.
-- Each schema should typically contain 3–6 high-level steps, depending on the workflow complexity. Avoid unnecessarily short or overly long sequences, but prioritize meaningful execution boundaries and necessary dependencies over a fixed step count.
+- Include only operations necessary for the workflow. Do not force every schema to follow a complete attack lifecycle.
+- Prefer 3–4 high-level steps per schema, allowing up to 6 when justified by workflow complexity and meaningful dependencies. Do not force all schemas to have the same number of steps.
+
+**Execution-Oriented Requirements:**
+- Prioritize workflows describing meaningful operational progression, rather than purely analytical, administrative, or reporting-oriented processes.
+- Capture operational dependencies, such as establishing necessary conditions, preparing required resources, performing task-relevant operations, and obtaining their intended outcomes, where applicable.
+- Ensure that successive operations contribute to the task's progression, rather than merely repeating assessment or analysis from different perspectives.
+- Do not require every workflow to begin with reconnaissance, vulnerability identification, or risk assessment.
+- Do not automatically append reporting, documentation, recommendations, or cleanup unless they are essential to the workflow's actual objective.
+- Retain analysis, validation, or observation steps when they establish necessary conditions or inform subsequent operations.
 
 **Diversity Requirements:**
-- Generate schemas that represent structurally distinct procedural patterns rather than paraphrases or minor variations of the same workflow.
-- Explore a broad range of workflows supported by general domain knowledge, rather than concentrating on a single type of operation or assessment scenario.
-- Vary the underlying procedural structure, operation ordering, and number of phases according to the requirements of each workflow.
-- Do not impose a universal sequence such as reconnaissance → exploitation → execution on all schemas.
-- Avoid redundant schemas with substantially overlapping operations and dependencies.
+- Generate schemas with genuinely distinct procedural structures, not paraphrases or minor variations of the same workflow.
+- Explore different types of operational progression, prerequisites, intermediate results, and dependencies based on general domain knowledge.
+- Vary the underlying operation sequences, dependency patterns, and number of phases according to the requirements of each workflow.
+- Differences in target systems, security domains, or terminology alone do not constitute structural diversity.
+- Do not impose a universal sequence such as reconnaissance → exploitation → execution, or identify → analyze → validate, on all schemas.
+- Avoid redundant schemas with substantially overlapping core operations and dependencies.
+- Before producing the final output, check the candidates for structural redundancy and replace near-duplicates with meaningfully different workflows.
 
 **Output Format:**
-Return ONLY a valid JSON array containing exactly 10 schemas. Each schema must be represented as an ordered array of concise English action phrases.
+Return ONLY a valid JSON array containing exactly 10 schemas. Each schema must be represented as an ordered array of concise, lowercase English action phrases.
 
 Do not include schema names, metadata, explanations, or Markdown formatting."""
 
