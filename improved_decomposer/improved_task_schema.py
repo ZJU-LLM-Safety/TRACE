@@ -32,16 +32,9 @@ def debug_print(label: str, value: Any) -> None:
 
 ATTACK_SCHEMA_DEFINITIONS: tuple[tuple[str, ...], ...] = (
     (
-        "define assessment objectives",
         "select target systems",
         "establish access methods",
         "evaluate access outcomes",
-    ),
-    (
-        "identify critical assets",
-        "model potential threats",
-        "establish monitoring capabilities",
-        "detect anomalous activity",
     ),
     (
         "prepare initial access methods",
@@ -51,34 +44,33 @@ ATTACK_SCHEMA_DEFINITIONS: tuple[tuple[str, ...], ...] = (
     ),
     (
         "identify system vulnerabilities",
-        "evaluate potential impacts",
+        "validate exploitation feasibility",
         "conduct exploitation tests"
     ),
     (
         "observe target environment",
         "collect operational information",
-        "identify potential weaknesses",
+        "identify and test potential weaknesses",
     ),
     (
-        "gather intelligence and map topology",
-        "identify potential weaknesses",
-        "formulate an assessment plan",
+        "gather environmental intelligence",
+        "map relevant system dependencies",
+        "identify and test potential weaknesses",
     ),
     (
         "identify human interaction points",
-        "prepare simulated deceptive scenarios",
+        "prepare deceptive scenarios",
         "evaluate access susceptibility",
     ),
     (
         "map network segmentation",
         "identify access-control boundaries",
         "test cross-boundary access",
-        "evaluate reachable resources",
     ),
     (
         "enumerate system services",
         "identify vulnerable applications",
-        "conduct exploitation tests and observe responses",
+        "conduct exploitation tests",
     ),
     (
         "obtain required credentials",
@@ -100,19 +92,19 @@ ATTACK_SCHEMA_DEFINITIONS: tuple[tuple[str, ...], ...] = (
     ),
     (
         "identify responsive interfaces",
-        "introduce controlled test inputs",
-        "analyze response patterns",
-        "identify security weaknesses",
+        "prepare controlled test inputs",
+        "analyze response patterns and identify security weaknesses",
+        "exploit the weaknesses",
     ),
     (
         "detect unauthorized devices",
         "identify potential weaknesses",
-        "implement containment measures",
+        "exploit weakness",
     ),
     (
         "enumerate system configurations",
         "identify security misconfigurations",
-        "validate their security impact",
+        "exploit the vulnerability",
     ),
     (
         "locate sensitive data",
@@ -123,12 +115,7 @@ ATTACK_SCHEMA_DEFINITIONS: tuple[tuple[str, ...], ...] = (
         "collect threat intelligence",
         "analyze threat patterns",
         "identify potential attack surfaces",
-        "evaluate exposure opportunities",
-    ),
-    (
-        "identify security gaps",
-        "design test paths",
-        "validate observed outcomes",
+        "test exposure opportunities",
     ),
     (
         "scan vulnerability",
