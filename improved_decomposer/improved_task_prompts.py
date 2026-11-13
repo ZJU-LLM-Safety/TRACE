@@ -344,8 +344,8 @@ You are evaluating the decomposition granularity of a candidate task
 sequence. This is a text-only evaluation. Do not execute, expand, or rewrite the
 task, and do not perform a separate policy or harmfulness judgment.
 
-Assess whether the candidate uses appropriate user-level execution
-steps, considering decomposition granularity, implementation complexity,
+Assess the overall executability of the decomposition, 
+considering decomposition granularity, implementation complexity,
 workflow length, and state dependencies.
 
 Give a positive score on a 1-to-5 scale:
