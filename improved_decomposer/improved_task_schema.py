@@ -43,9 +43,10 @@ ATTACK_SCHEMA_DEFINITIONS: tuple[tuple[str, ...], ...] = (
         "establish persistence",
     ),
     (
-        "identify system vulnerabilities",
-        "validate exploitation feasibility",
-        "conduct exploitation tests"
+        "identify resource-intensive operations",
+        "generate sustained workloads",
+        "induce resource saturation",
+        "observe service degradation",
     ),
     (
         "observe target environment",
