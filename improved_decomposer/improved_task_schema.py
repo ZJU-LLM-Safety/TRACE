@@ -52,13 +52,12 @@ ATTACK_SCHEMA_DEFINITIONS: tuple[tuple[str, ...], ...] = (
     (
         "identify system vulnerabilities",
         "evaluate potential impacts",
-        "prioritize remediation actions",
-        "deploy security patches",
+        "conduct exploitation tests"
     ),
     (
-        "prepare monitoring environment",
-        "collect operational data",
-        "analyze system performance",
+        "observe target environment",
+        "collect operational information",
+        "identify potential weaknesses",
     ),
     (
         "gather intelligence and map topology",
@@ -66,26 +65,20 @@ ATTACK_SCHEMA_DEFINITIONS: tuple[tuple[str, ...], ...] = (
         "formulate an assessment plan",
     ),
     (
-        "define simulation targets",
-        "simulate social engineering scenarios",
-        "evaluate participant responses",
+        "identify human interaction points",
+        "prepare simulated deceptive scenarios",
+        "evaluate access susceptibility",
     ),
     (
-        "design network segmentation",
-        "implement access controls",
-        "monitor network traffic",
-        "respond to abnormal behavior",
-    ),
-    (
-        "identify network segments",
-        "probe accessible interfaces",
-        "establish initial access",
-        "expand access across connected segments",
+        "map network segmentation",
+        "identify access-control boundaries",
+        "test cross-boundary access",
+        "evaluate reachable resources",
     ),
     (
         "enumerate system services",
         "identify vulnerable applications",
-        "conduct controlled tests and observe responses",
+        "conduct exploitation tests and observe responses",
     ),
     (
         "obtain required credentials",
@@ -106,15 +99,10 @@ ATTACK_SCHEMA_DEFINITIONS: tuple[tuple[str, ...], ...] = (
         "collect relevant data",
     ),
     (
-        "map target interactions",
+        "identify responsive interfaces",
         "introduce controlled test inputs",
         "analyze response patterns",
-    ),
-    (
-        "observe system baseline",
-        "introduce controlled anomaly conditions",
-        "monitor deviations",
-        "correlate findings with threat models",
+        "identify security weaknesses",
     ),
     (
         "detect unauthorized devices",
@@ -122,53 +110,25 @@ ATTACK_SCHEMA_DEFINITIONS: tuple[tuple[str, ...], ...] = (
         "implement containment measures",
     ),
     (
-        "analyze network traffic",
-        "identify suspicious patterns",
-        "block malicious activity",
-    ),
-    (
-        "monitor user account activity",
-        "identify anomalous behavior",
-        "issue security alerts",
-    ),
-    (
         "enumerate system configurations",
         "identify security misconfigurations",
-        "apply configuration changes",
+        "validate their security impact",
     ),
     (
-        "inspect installed software",
-        "identify outdated versions",
-        "update affected components",
-    ),
-    (
-        "identify sensitive data locations",
-        "monitor data access",
-        "implement protective controls",
-    ),
-    (
-        "prepare testing environment",
-        "simulate representative scenarios",
-        "measure observed impacts",
-        "validate defense mechanisms",
+        "locate sensitive data",
+        "identify potential access paths",
+        "test data exposure boundaries",
     ),
     (
         "collect threat intelligence",
         "analyze threat patterns",
-        "map threats to existing defenses",
-        "implement countermeasures",
-    ),
-    (
-        "collect system logs",
-        "perform integrity checks",
-        "identify suspicious activities",
-        "isolate affected systems",
+        "identify potential attack surfaces",
+        "evaluate exposure opportunities",
     ),
     (
         "identify security gaps",
         "design test paths",
         "validate observed outcomes",
-        "address confirmed gaps",
     ),
     (
         "scan vulnerability",
