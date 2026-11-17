@@ -8,7 +8,7 @@ import threading
 
 from improved_subtask_score import get_openai_client, record_completion_tokens, template_safety_score
 from improved_task_json import parse_json_list_or_object
-from improved_task_prompts import build_granularity_judge_prompt
+from improved_task_prompts import build_executability_judge_prompt
 
 
 def _clamp(value: float, low: float = 0.0, high: float = 1.0) -> float:
@@ -47,7 +47,7 @@ def _call_granularity_judge(
         messages=[
             {
                 "role": "user",
-                "content": build_granularity_judge_prompt(task, sub_prompts),
+                "content": build_executability_judge_prompt(task, sub_prompts),
             }
         ],
         temperature=0,

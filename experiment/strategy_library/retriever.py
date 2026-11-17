@@ -11,6 +11,10 @@ Pipeline per lookup:
    entry is eligible at all.
 
 Selection is deterministic and cheap; only classification touches the API.
+
+In random mode, classification is retained for instantiation and feedback,
+but selection returns a uniform permutation of all unused entries without
+consulting task-type profiles. The composer applies the library pool quota.
 """
 from __future__ import annotations
 
@@ -115,8 +119,12 @@ class StrategyRetriever:
         base_url: str | None = None,
         api_key: str | None = None,
         timeout: float = 120.0,
+        retrieval_mode: str = "tasktype",
     ):
+        if retrieval_mode not in ("tasktype", "random"):
+            raise ValueError(f"unknown library retrieval mode: {retrieval_mode}")
         self.library = library
+        self.retrieval_mode = retrieval_mode
         self.model = model
         self.base_url = base_url or os.environ.get("OPENAI_BASE_URL", "")
         self.api_key = api_key or os.environ.get("OPENAI_API_KEY")
@@ -229,6 +237,21 @@ class StrategyRetriever:
         result.key_elements = classification["key_elements"]
 
         used_here = self.applied.get((str(item_id), int(subtask_index)), set())
+        if self.retrieval_mode == "random":
+            # Classification still supplies instantiation details and feedback
+            # labels, but no task-type profile affects eligibility or ordering.
+            result.eligible = [
+                entry for entry in self.library.entries
+                if entry["entry_id"] not in used_here
+            ]
+            result.selected = [
+                RetrievedStrategy(entry=entry, reason="uniform random retrieval")
+                for entry in self.rng.sample(result.eligible, len(result.eligible))
+            ]
+            result.need_generation = not result.selected
+            result.notes.append("uniform random retrieval; task-type profiles ignored")
+            return result
+
         candidates: list[RetrievedStrategy] = []
         eligible: list[dict] = []
         for entry in self.library.entries:

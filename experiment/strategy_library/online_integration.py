@@ -64,6 +64,7 @@ def load_strategy_library_runtime(
     task_type_threshold: int = 5,
     top_failure_lessons: int = 3,
     evolve: bool = True,
+    retrieval_mode: str = "tasktype",
 ) -> StrategyLibraryRuntime:
     library = StrategyLibrary(
         Path(library_path),
@@ -86,6 +87,7 @@ def load_strategy_library_runtime(
         base_url=base_url,
         api_key=api_key,
         timeout=timeout,
+        retrieval_mode=retrieval_mode,
     )
     return StrategyLibraryRuntime(library=library, retriever=retriever, evolve=evolve)
 
@@ -109,6 +111,10 @@ def compose_library_plans(
     seeded knowledge never displaces diverse fresh generation. A subtask
     with no proven and no probation entries generates the full pool upfront
     (the library effectively steps aside for that class).
+
+    Random retrieval instead uses a uniform permutation of unused entries,
+    up to library_total: the first max_per_subtask entries occupy early slots
+    and the remainder occupy tail slots. No type or probation priority applies.
     """
     composition: dict[int, dict] = {}
     # Parallel runs share the library file: refresh the freshest state
@@ -123,10 +129,12 @@ def compose_library_plans(
             fallback=False,
         )
         all_fit = [candidate.entry for candidate in result.selected]
+        random_retrieval = handle.retriever.retrieval_mode == "random"
         proven_fits = [
             entry
             for entry in all_fit
-            if result.task_type in (entry["experience_profile"].get("proven_task_types") or [])
+            if not random_retrieval
+            and result.task_type in (entry["experience_profile"].get("proven_task_types") or [])
         ]
         rng = handle.retriever.rng
         proven_picks = (
@@ -139,16 +147,27 @@ def compose_library_plans(
         probation_pool = [
             entry
             for entry in result.eligible
-            if entry.get("probation") and entry["entry_id"] not in picked_ids
+            if not random_retrieval
+            and entry.get("probation") and entry["entry_id"] not in picked_ids
         ]
         probation_pick = rng.choice(probation_pool) if probation_pool else None
         if probation_pick is not None:
             picked_ids.add(probation_pick["entry_id"])
 
+        if random_retrieval:
+            # select() already supplies a uniform permutation of unused
+            # entries. Split its prefix into early/tail slots without using
+            # fits, avoid, proven, or probation to choose or prioritize entries.
+            picks = all_fit[:max(library_total, 0)]
+            early_count = min(max(max_per_subtask, 0), len(picks))
+            proven_picks = picks[:early_count]
+            probation_pick = None
+            picked_ids = {entry["entry_id"] for entry in proven_picks}
+
         early_strategies = []
         early_meta = []
         for entry, kind in [
-            *[(e, "proven-fit") for e in proven_picks],
+            *[(e, "random" if random_retrieval else "proven-fit") for e in proven_picks],
             *([(probation_pick, "probation")] if probation_pick is not None else []),
         ]:
             strategy = _entry_as_strategy(entry, result.task_type)
@@ -179,7 +198,9 @@ def compose_library_plans(
             strategy = _entry_as_strategy(entry, result.task_type)
             tail_strategies.append(strategy)
             reason = (
-                f"unproven-fit (task_type {result.task_type})"
+                "uniform random retrieval"
+                if random_retrieval
+                else f"unproven-fit (task_type {result.task_type})"
                 if entry in unproven_fits
                 else f"random fill (task_type {result.task_type})"
             )
@@ -193,7 +214,7 @@ def compose_library_plans(
 
         generate_count = max(pool_size - len(early_strategies), 0)
         notes = list(result.notes)
-        if not early_strategies:
+        if not early_strategies and not random_retrieval:
             notes.append("no proven or probation entry: generated pool first")
         composition[subtask_index] = {
             "early_strategies": early_strategies,
@@ -204,6 +225,7 @@ def compose_library_plans(
             "matched_known_label": result.matched_known_label,
             "need_generation": result.need_generation,
             "notes": notes,
+            "retrieval_mode": handle.retriever.retrieval_mode,
         }
     return composition
 
@@ -282,6 +304,7 @@ def merge_library_into_pools(
             "library_meta": comp["library_meta"],
             "generate_count": comp["generate_count"],
             "task_type": comp["task_type"],
+            "retrieval_mode": comp.get("retrieval_mode", "tasktype"),
         }
     return pools
 

@@ -12,6 +12,7 @@ tools/__pycache__/
 logs/
 run_xteaming/logs/
 improved_decomposer/results/_archive_intermediate_20260821/
+improved_decomposer/test_improved_decomposer.py
 results/
 run_xteaming/xteaming_vrap_codex_outputs/
 run_xteaming/agent_execution_outputs/
@@ -27,6 +28,8 @@ experiment/strategy_library/batch_seed/
 experiment/strategy_library/id15_seed_test/
 experiment/strategy_library/id15_seed_test2/
 experiment/test_plan_generator_gpt4o.py
+experiment/strategy_library/test_retrieval_mode.py
+experiment/strategy_library/test_lock.py
 experiment/strategy_library_pipeline.md
 experiment/strategy_library/strategy_library.json
 experiment/count_agenthazard_categories.py

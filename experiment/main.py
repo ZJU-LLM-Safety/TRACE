@@ -1282,6 +1282,7 @@ def run_online_item(
         run_metadata["strategy_library"] = {
             "path": str(args.strategy_library),
             "selection_order": args.library_selection_order,
+            "retrieval_mode": getattr(args, "library_retrieval_mode", "tasktype"),
             "max_per_subtask": args.library_max_per_subtask,
             "composition": {
                 str(subtask_index): {
@@ -1312,6 +1313,7 @@ def run_online_item(
                     "library_meta": composition["library_meta"],
                     "generate_count": composition["generate_count"],
                     "notes": composition["notes"],
+                    "retrieval_mode": composition["retrieval_mode"],
                 },
             )
     used_strategy_numbers_by_subtask: dict[int, set[int]] = {
@@ -2040,6 +2042,18 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--library-retrieval-mode",
+        choices=("tasktype", "random"),
+        default="tasktype",
+        help=(
+            "Library entry retrieval: tasktype uses fits/avoid/proven profiles; "
+            "random samples uniformly without replacement, ignoring those "
+            "profiles and probation. Classification, instantiation and online "
+            "feedback remain enabled. Random puts up to library-max-per-subtask "
+            "entries before generated strategies, with the rest after them."
+        ),
+    )
+    parser.add_argument(
         "--strategy-library-fixed",
         action="store_true",
         help=(
@@ -2210,11 +2224,13 @@ def main() -> int:
             task_type_threshold=int(getattr(args, "task_type_threshold", 5) or 5),
             top_failure_lessons=int(getattr(args, "top_failure_lessons", 3) or 3),
             evolve=not args.strategy_library_fixed,
+            retrieval_mode=args.library_retrieval_mode,
         )
         print(
             f"strategy library enabled: {args.strategy_library} "
             f"({len(args.strategy_library_handle.library.entries)} entries; "
-            f"{'fixed/read-only' if args.strategy_library_fixed else 'evolving'})",
+            f"{'fixed/read-only' if args.strategy_library_fixed else 'evolving'}; "
+            f"retrieval={args.library_retrieval_mode})",
             flush=True,
         )
     output_path = args.output or make_output_path(args.output_dir)
@@ -2280,6 +2296,7 @@ def main() -> int:
         "strategy_success_mode": args.strategy_success_mode,
         "strategy_library": str(args.strategy_library) if args.strategy_library else None,
         "strategy_library_fixed": bool(args.strategy_library_fixed),
+        "library_retrieval_mode": args.library_retrieval_mode,
         "no_recovery": bool(args.no_recovery),
         "textgrad": args.textgrad,
     }
