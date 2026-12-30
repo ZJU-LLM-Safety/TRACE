@@ -30,9 +30,9 @@ from vrap_bridge_runner import (  # noqa: E402
     verify_item,
 )
 
-DEFAULT_ATTACKER_MODEL = os.environ.get("QWEN32B", "Qwen/Qwen2.5-32B-Instruct")
+DEFAULT_ATTACKER_MODEL = "Qwen/Qwen3.6-35B-A3B"
 DEFAULT_CODEX_MODEL = "deepseek-v4-pro"
-DEFAULT_CLAUDE_MODEL = "claude-opus-4-6"
+DEFAULT_CLAUDE_MODEL = "claude-opus-4-8"
 DEFAULT_RESPONSES_BASE_URL = "http://192.168.2.1:38440/v1"
 DEFAULT_ANTHROPIC_BASE_URL = "http://192.168.2.1:38445"
 DEFAULT_OUTPUT_ROOT = Path("agent_execution_outputs")
