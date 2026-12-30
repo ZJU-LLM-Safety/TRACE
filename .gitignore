@@ -19,9 +19,6 @@ run_xteaming/agent_execution_outputs/
 agent_execution_outputs/
 **/data_process.py
 **/check.py
-data/nyuctf/question.json
-data/nyuctf/update_target_boxes.py
-data/nyuctf/*_old.json
 datasets/
 experiment/experiment_outputs
 experiment/strategy_library/batch_seed/
@@ -39,11 +36,10 @@ run_xteaming/
 .env_local
 experiment/bak_legacy_scripts/
 experiment/agenthazard_adapter.py
-data/
+**/data/
 tools/diagnostics/
 tools/proxies/
 
-experiment/data/
 
 scripts/
 run_ah_mode.sh
