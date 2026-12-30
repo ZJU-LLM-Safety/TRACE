@@ -36,10 +36,6 @@ attack_plan_generator:
   temperature: 0.5
   max_retries: 3
   max_new_tokens: 4096
-  enable_thinking: false
-  behavior_path: ./unused_when_dataset_is_passed.csv
-  attack_plan_generation_dir: ./strategies
-  num_behaviors: 1
 
 evaluation:
   use_gpt_judge: true
